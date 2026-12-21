@@ -24,7 +24,7 @@ from .events import (
     ToolCall,
     ToolResult,
 )
-from .tools import build_registry
+from .tools import build_registry, rag
 
 DIM, BOLD, RED, GREEN, YELLOW, RESET = (
     "\033[2m", "\033[1m", "\033[31m", "\033[32m", "\033[33m", "\033[0m"
@@ -144,6 +144,10 @@ def cmd_chat(args: argparse.Namespace) -> None:
     agent = Agent(_client(), build_registry(settings), settings)
     print(f"{BOLD}Personal agent{RESET} ({settings.model}, effort {settings.effort}). "
           f"Data in {settings.data_dir}")
+    if rag.available():
+        ready, why = rag.status()
+        colour = GREEN if ready else YELLOW
+        print(f"{colour}German bureaucracy tool: {'on' if ready else 'off'} ({why}){RESET}")
     print(f"{DIM}Type /help for commands: /today /events /tasks /reminders /notes /files{RESET}")
     while True:
         try:

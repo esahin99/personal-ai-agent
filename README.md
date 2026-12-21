@@ -265,6 +265,21 @@ pytest                        # tests, no API key needed
 Your data lives in `~/.personal-agent/` (change it with `AGENT_DATA_DIR`). Other
 settings are in [`.env.example`](.env.example).
 
+### Optional: German bureaucracy tool
+
+With [german-bureaucracy-rag](https://github.com/esahin99/german-bureaucracy-rag) installed
+next to it, the agent gets `ask_german_bureaucracy`: cited answers about visas, Anmeldung
+and taxes from official sources.
+
+```bash
+pip install -e "../german-bureaucracy-rag[full]"   # into the agent's venv
+cd ../german-bureaucracy-rag && bureaucracy-rag ingest && cd -   # once, if not built yet
+agent                                              # banner: "German bureaucracy tool: on"
+```
+
+The index is found in the RAG checkout's `.chroma` folder (or set `CHROMA_DIR` to an
+absolute path). Each answer costs about $0.04 on top of the agent's own request.
+
 ## Project layout
 
 ```
