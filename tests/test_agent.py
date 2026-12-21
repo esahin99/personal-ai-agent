@@ -140,6 +140,29 @@ def test_saved_notes_are_recalled_before_a_request(registry):
 def test_recall_can_be_turned_off(registry):
     registry.run("save_note", {"title": "Sundays", "body": "Never on Sundays."})
     registry.ctx.settings.recall_notes = False
+    registry.ctx.settings.show_state = False
     client = FakeClient([response(text("ok"))])
     Agent(client, registry).run("hi")
     assert client.requests[0]["messages"][0]["content"] == [{"type": "text", "text": "hi"}]
+
+
+def test_current_state_is_shown_before_a_request(registry):
+    registry.run("add_event", {"title": "Flight to Zurich", "start": "2027-01-15T12:00"})
+    registry.run("add_event", {"title": "Past thing", "start": "2027-01-01T12:00"})
+    registry.run("add_task", {"title": "Pack", "due": "2027-01-14", "priority": "high"})
+    registry.run("set_reminder", {"message": "Flight tomorrow", "remind_at": "2027-01-14T09:00"})
+    client = FakeClient([response(text("ok"))])
+    Agent(client, registry).run("Remind me before my Zurich flight on the 12th")
+    state = client.requests[0]["messages"][0]["content"][0]["text"]
+    assert state.startswith("<current_state>")
+    assert "Now: Monday 2027-01-04 09:30" in state
+    assert "[event 1] Fri 2027-01-15 12:00-13:00 Flight to Zurich" in state
+    assert "Past thing" not in state
+    assert "[task 1] Pack (due 2027-01-14) [high]" in state
+    assert "[reminder 1] 2027-01-14T09:00 Flight tomorrow" in state
+
+
+def test_final_reports_time_per_step(registry):
+    client = FakeClient([response(tool_use("list_tasks", {})), response(text("done"))])
+    final = Agent(client, registry).run("x")
+    assert len(final.step_seconds) == 2

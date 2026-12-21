@@ -264,6 +264,7 @@ def run_task(client: Any, task: dict[str, Any], base: Settings) -> TaskResult:
             timezone=base.timezone,
             web=task.get("web", False),
             recall_notes=base.recall_notes,
+            show_state=base.show_state,
             now=datetime.fromisoformat(task.get("now", "2027-01-04T09:30")),
         )
         store = Store(settings.db_path)

@@ -34,6 +34,8 @@ class Settings:
     now: datetime | None = None
     # Put saved notes (preferences, rules, facts) in front of each request.
     recall_notes: bool = field(default_factory=lambda: _env("AGENT_RECALL", "1") != "0")
+    # Put the date, upcoming events, open tasks and reminders in front of each request.
+    show_state: bool = field(default_factory=lambda: _env("AGENT_STATE", "1") != "0")
     trace_dir: Path | None = None
     # Reminders go to Telegram when both are set (see docs/REMINDERS.md).
     telegram_token: str = field(default_factory=lambda: _env("TELEGRAM_BOT_TOKEN", ""))

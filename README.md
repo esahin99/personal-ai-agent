@@ -33,7 +33,7 @@ calendar then.
   agent until you approve. The web app shows the pending call with Approve / Decline.
 - **Shows its work.** Every tool call and result is visible in the CLI and the web app,
   with steps, time and cost for each request. `--trace` writes a JSONL trace per step.
-- **Evaluated.** 20 multi-step tasks (12 basic, 8 hard) are checked by the state the
+- **Evaluated.** 21 multi-step tasks (12 basic, 9 hard) are checked by the state the
   agent leaves behind (was the right task created with the right due date?), not by
   matching tool calls. The hard ones include tool failures injected on purpose.
 
@@ -84,15 +84,16 @@ Details that matter in practice:
 - **Pinned time.** Tools read "now" from settings, so evals with "next Friday" are
   reproducible.
 - **Sandboxed files.** Paths are resolved and rejected if they leave the workspace.
-- **Notes recall.** Before each request the agent gets its saved notes (preferences,
-  rules, facts) in context, best keyword matches first within a size budget. See
-  [what the eval found](#what-the-hard-tasks-found) for why this isn't left to a search tool.
+- **Context before every request.** The agent gets its saved notes (preferences, rules,
+  facts) and the current state (date, next 60 days of events, open tasks, reminders) in
+  front of each message. See [what the eval found](#what-the-hard-tasks-found) for why
+  this isn't left to search tools.
 - **Fallback on refusal.** If the model declines a request, the API retries it on a
   fallback model in the same call.
 
 ## Evaluation
 
-[`eval/tasks.yaml`](eval/tasks.yaml) has 20 tasks. Each one starts from a fresh world
+[`eval/tasks.yaml`](eval/tasks.yaml) has 21 tasks. Each one starts from a fresh world
 (tasks, events, notes, files) with "now" pinned to Monday 4 January 2027, and checks the
 result.
 
@@ -100,7 +101,7 @@ result.
 clash, recall a case number from notes, write a week plan and export the calendar, and
 ask instead of guessing when "delete the call task" matches two tasks.
 
-**Hard (8):**
+**Hard (9):**
 
 | Task | What makes it hard |
 |---|---|
@@ -112,6 +113,7 @@ ask instead of guessing when "delete the call task" matches two tasks.
 | `flaky-calendar` | The first two calendar writes fail with a temporary error: retry without losing or duplicating events |
 | `expenses-vs-budget` | Read a CSV, total it by category, compare with a budget from notes, write a report and add tasks only for the categories over budget |
 | `web-burgeramt` | Find the official booking site on the web, save it, and link it in a task |
+| `date-changed` | "Remind me before my flight on the 12th" while the calendar has the same flight on the 15th |
 
 A task looks like this:
 
@@ -148,6 +150,12 @@ it, the same two tasks keep failing: `rule-in-notes` in 4 of 5 and `plan-week-wi
 in 3 of 5 (the study block lands on the German course). The medium /
 recall-off run was cut short by API credits after 19 tasks (18 passed). Each setting was
 run once, so treat single-task differences between effort levels as noise.
+
+The same thing happened in real use: asked to "remind me the day before my Zurich flight
+on the 12th", the agent set the reminder but never noticed a "Flight to Zurich" already on
+the calendar for the 15th. So the current calendar, tasks and reminders are now shown
+up front too (`AGENT_STATE`), and the `date-changed` task covers it. The results below
+were measured before that change and before `date-changed` was added.
 
 Results (`agent eval --efforts low,medium,high --recall on,off --update-readme`; to rebuild
 the table from saved runs without calling the API: `agent eval-report --update-readme`):

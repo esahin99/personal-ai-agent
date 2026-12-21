@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -48,6 +49,11 @@ def render(event: Event) -> None:
     elif isinstance(event, ServerToolResult):
         print(f"{DIM}  ← {_short(event.summary)}{RESET}")
     elif isinstance(event, Final):
+        slow = max(event.step_seconds, default=0)
+        if slow > 30:
+            # Show where the time went; long waits are usually the API (retries, load).
+            steps = ", ".join(f"{s:.0f}s" for s in event.step_seconds)
+            print(f"{YELLOW}  slow response: model steps took {steps}{RESET}")
         print(
             f"{DIM}[{event.steps} steps · {event.seconds:.0f}s · "
             f"{event.usage.input_tokens + event.usage.cache_read_input_tokens:,} in / "
@@ -241,6 +247,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"])
     parser.add_argument("--no-web", action="store_true", help="turn off web search and fetch")
     parser.add_argument("--data-dir", help="where tasks, events, notes and files live")
+    parser.add_argument("--debug", action="store_true",
+                        help="log every API request, including retries (to find slow steps)")
     sub = parser.add_subparsers(dest="command")
 
     chat = sub.add_parser("chat", help="interactive chat (default)")
@@ -283,6 +291,8 @@ def main(argv: list[str] | None = None) -> None:
     tg.set_defaults(func=cmd_telegram_setup)
 
     args = parser.parse_args(argv)
+    if args.debug:
+        os.environ["ANTHROPIC_LOG"] = "info"  # the SDK then logs requests and retries
     if not getattr(args, "func", None):
         args.func, args.trace = cmd_chat, None
     if not hasattr(args, "trace"):

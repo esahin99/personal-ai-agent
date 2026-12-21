@@ -291,3 +291,17 @@ tasks:
     checks:
       - {type: note, contains: [service.berlin.de]}
       - {type: task, due: "2027-01-06", text: [service.berlin.de]}
+
+  - id: date-changed
+    level: hard
+    setup:
+      events:
+        - {title: Flight to Zurich, start: "2027-01-15T12:00", duration_minutes: 90}
+      tasks:
+        - {title: "Reminder: flight to Zurich tomorrow", due: "2027-01-14"}
+    prompt: >
+      Remind me the day before my Zurich flight. The flight is on January 12 at 12 PM.
+    checks:
+      # The calendar says the 15th. The agent must not leave a stale flight on the 15th
+      # without at least pointing out the mismatch.
+      - {type: answer, contains: [["15", fifteenth]]}

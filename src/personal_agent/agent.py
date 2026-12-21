@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import Settings
+from .context import context_blocks
 from .events import (
     ApprovalRequired,
     AssistantText,
@@ -33,7 +34,6 @@ from .events import (
 from .pricing import Usage
 from .prompts import SYSTEM_PROMPT
 from .tools import Registry
-from .tools.notes import recall
 
 # Server-side fallbacks: if the model declines a request, the API retries it on a
 # fallback model inside the same call. Only some models accept the parameter.
@@ -76,8 +76,10 @@ class Agent:
         self._order: list[str] = []
         self._container: str | None = None
         self._steps = 0
+        self._turn_trace_start = len(self.trace)
         self._turn_usage = Usage()
         self._turn_start = 0.0
+        self._turn_trace_start = 0
 
     # ---- public API -------------------------------------------------------------
 
@@ -85,13 +87,7 @@ class Agent:
         """Start a new user request and stream events until it finishes or pauses."""
         if self.pending:
             raise RuntimeError("Approve or decline the pending tool calls first.")
-        blocks = [{"type": "text", "text": text}]
-        memory = recall(self.registry.ctx, text) if self.settings.recall_notes else ""
-        if memory:
-            blocks.insert(0, {"type": "text", "text": (
-                "<saved_notes>\nThe user's saved notes. Follow any rules and preferences "
-                f"in them, and keep them up to date.\n{memory}\n</saved_notes>"
-            )})
+        blocks = context_blocks(self.registry.ctx, text) + [{"type": "text", "text": text}]
         last = self.messages[-1] if self.messages else None
         if last and last["role"] == "user":
             # The previous turn stopped right after tool results: merge, don't add a 2nd user turn.
@@ -99,6 +95,7 @@ class Agent:
         else:
             self.messages.append({"role": "user", "content": blocks})
         self._steps = 0
+        self._turn_trace_start = len(self.trace)
         self._turn_usage = Usage()
         self._turn_start = time.perf_counter()
         yield from self._loop()
@@ -266,6 +263,7 @@ class Agent:
             usage=self._turn_usage,
             cost=self._turn_usage.cost(self.settings.model),
             seconds=round(time.perf_counter() - self._turn_start, 2),
+            step_seconds=[r.seconds for r in self.trace[self._turn_trace_start:]],
         )
 
 

@@ -61,6 +61,7 @@ class Final:
     usage: Usage = field(default_factory=Usage)
     cost: float = 0.0
     seconds: float = 0.0
+    step_seconds: list[float] = field(default_factory=list)
 
 
 Event = (
