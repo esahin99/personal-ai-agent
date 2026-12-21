@@ -1,0 +1,73 @@
+"""Notes the agent can save and search: the user's long-term memory."""
+
+from __future__ import annotations
+
+import re
+from collections import Counter
+
+from .base import RISKY, WRITE, Tool, ToolContext, ToolError
+
+_WORD = re.compile(r"\w+", re.UNICODE)
+
+
+def _tokens(text: str) -> list[str]:
+    return [w.lower() for w in _WORD.findall(text)]
+
+
+def save_note(ctx: ToolContext, title: str, body: str, tags: list[str] | None = None) -> dict:
+    cur = ctx.store.execute(
+        "INSERT INTO notes (title, body, tags) VALUES (?, ?, ?)",
+        (title.strip(), body, ",".join(t.strip().lower() for t in tags or [])),
+    )
+    return ctx.store.get("notes", cur.lastrowid)
+
+
+def search_notes(ctx: ToolContext, query: str, limit: int = 5) -> dict:
+    """Keyword search: rank notes by how many query words they contain, title words x2."""
+    terms = set(_tokens(query))
+    scored = []
+    for note in ctx.store.query("SELECT * FROM notes"):
+        counts = Counter(_tokens(note["body"] + " " + note["tags"]))
+        counts.update({w: 2 for w in _tokens(note["title"])})
+        score = sum(counts[t] for t in terms)
+        if score or not terms:
+            scored.append((score, note))
+    scored.sort(key=lambda pair: (-pair[0], -pair[1]["id"]))
+    notes = [n for _, n in scored[: max(1, min(limit, 20))]]
+    return {"count": len(notes), "notes": notes}
+
+
+def delete_note(ctx: ToolContext, note_id: int) -> dict:
+    note = ctx.store.get("notes", note_id)
+    if note is None:
+        raise ToolError(f"No note with id {note_id}.")
+    ctx.store.execute("DELETE FROM notes WHERE id = ?", (note_id,))
+    return {"deleted": note}
+
+
+TOOLS = [
+    Tool(
+        "save_note",
+        "Save a note for later: facts about the user, decisions, research results. "
+        "Search notes before asking the user something they may have told you already.",
+        save_note,
+        {
+            "title": {"type": "string"},
+            "body": {"type": "string"},
+            "tags": {"type": "array", "items": {"type": "string"}},
+        },
+        ["title", "body"],
+        risk=WRITE,
+    ),
+    Tool(
+        "search_notes",
+        "Search saved notes by keywords. An empty query returns the newest notes.",
+        search_notes,
+        {"query": {"type": "string"}, "limit": {"type": "integer", "description": "Max 20."}},
+        ["query"],
+    ),
+    Tool(
+        "delete_note", "Delete a saved note.", delete_note,
+        {"note_id": {"type": "integer"}}, ["note_id"], risk=RISKY,
+    ),
+]

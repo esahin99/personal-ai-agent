@@ -1,0 +1,150 @@
+# Personal Agent
+
+[![CI](https://github.com/esahin99/personal-ai-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/esahin99/personal-ai-agent/actions/workflows/ci.yml)
+![Python](https://img.shields.io/badge/python-3.10%2B-blue)
+![License: MIT](https://img.shields.io/badge/license-MIT-green)
+
+A personal assistant that plans and carries out **multi-step tasks** with tools: your
+to-do list, calendar, notes, a folder of files, and the web.
+
+> *"I'm moving to Berlin on 1 February. Plan the paperwork."* → the agent checks today's
+> date, creates tasks for the Anmeldung (due within 14 days), the bank account and the tax
+> ID, and tells you what it scheduled.
+
+```
+you › Move my team sync to Thursday, same time, and tell me if that clashes with anything.
+→ get_current_datetime()
+→ list_events(start=2027-01-04T00:00, end=2027-01-10T23:59)
+→ update_event(event_id=3, start=2027-01-07T10:00)
+Moved the team sync to Thursday 7 January, 10:00–10:30. Nothing else is on your
+calendar then.
+```
+
+## What it does
+
+- **Plans and acts.** One request can take many steps: look things up, create tasks,
+  move events, write a file, then report back.
+- **17 tools** over a local SQLite database and a workspace folder, plus web search and
+  web fetch run by the API.
+- **Asks before risky actions.** Deleting something or overwriting a file pauses the
+  agent until you approve. The web app shows the pending call with Approve / Decline.
+- **Shows its work.** Every tool call and result is visible in the CLI and the web app,
+  with steps, time and cost for each request. `--trace` writes a JSONL trace per step.
+- **Evaluated.** 12 multi-step tasks are checked by the state the agent leaves behind
+  (was the right task created with the right due date?), not by matching tool calls.
+
+| Area | Tools |
+|---|---|
+| Time | `get_current_datetime` |
+| To-dos | `add_task`, `list_tasks`, `update_task`, `complete_task`, `delete_task` |
+| Calendar | `add_event`, `list_events`, `update_event`, `delete_event`, `export_calendar` (.ics) |
+| Notes (long-term memory) | `save_note`, `search_notes`, `delete_note` |
+| Files | `list_files`, `read_file`, `write_file` (confined to the workspace folder) |
+| Web | `web_search`, `web_fetch` (server-side, run by the Claude API) |
+| German bureaucracy | `ask_german_bureaucracy`, when [german-bureaucracy-rag](https://github.com/esahin99/german-bureaucracy-rag) is installed |
+
+## How it works
+
+```mermaid
+flowchart LR
+    U[User request] --> L{Agent loop}
+    L -->|messages + tools| M[Claude]
+    M -->|tool_use| P{Risky?}
+    P -->|no| T[Run tool]
+    P -->|yes| A[Ask user] -->|approved / declined| T
+    T -->|tool_result| L
+    M -->|final answer| R[Reply + steps + cost]
+    T <--> D[(SQLite: tasks, events, notes)]
+    T <--> W[/workspace files/]
+```
+
+The loop in [`agent.py`](src/personal_agent/agent.py) is written by hand rather than
+using a framework, so every part is visible and testable:
+
+1. Send the conversation and tool definitions to the model.
+2. If it answers, stop. If it asks for tools, run them and send all results back in one
+   message (the model can ask for several calls in one step).
+3. Before running a call that deletes or overwrites data, **pause** and return control
+   to the caller. `resolve()` resumes with the user's decisions, so the same loop works
+   in a blocking CLI and in a web app that reruns on every click.
+4. Stop at a step limit (default 15) and say so, instead of looping forever.
+
+Details that matter in practice:
+
+- **Errors go back to the model, not up the stack.** A wrong id or a bad date returns an
+  error result with a hint ("Call list_tasks to see the ids"), and the model fixes its call.
+- **Strict tool schemas** (`strict: true`) guarantee the inputs match the schema.
+- **Prompt caching** of the growing conversation: each step re-reads the same prefix, so
+  later steps cost a fraction of the first.
+- **Pinned time.** Tools read "now" from settings, so evals with "next Friday" are
+  reproducible.
+- **Sandboxed files.** Paths are resolved and rejected if they leave the workspace.
+- **Fallback on refusal.** If the model declines a request, the API retries it on a
+  fallback model in the same call.
+
+## Evaluation
+
+[`eval/tasks.yaml`](eval/tasks.yaml) has 12 tasks such as: turn an email's to-dos into
+dated tasks, move a meeting, notice a calendar clash, recall a case number from notes,
+write a week plan and export the calendar, and **ask instead of guessing** when "delete
+the call task" matches two tasks. Each task starts from a fresh world and checks the
+result:
+
+```yaml
+- id: reschedule
+  setup:
+    events:
+      - {title: Team sync, start: "2027-01-06T10:00", duration_minutes: 30}
+  prompt: Move my team sync to Thursday, same time.
+  checks:
+    - {type: event, title: [team sync], start: "2027-01-07T10:00", duration_minutes: 30}
+    - {type: no_event, title: [team sync], date: "2027-01-06"}
+```
+
+Results by reasoning effort (`agent eval --efforts low,medium,high --update-readme`):
+
+<!-- eval-results:start -->
+_Not run yet._
+<!-- eval-results:end -->
+
+## Quick start
+
+```bash
+git clone https://github.com/esahin99/personal-ai-agent.git
+cd personal-ai-agent
+python -m venv .venv && source .venv/bin/activate
+pip install -e ".[app,dev]"
+cp .env.example .env          # add your ANTHROPIC_API_KEY
+
+agent                         # chat in the terminal
+agent ask "What's on my calendar this week?"
+streamlit run app/streamlit_app.py   # web app
+agent eval                    # run the eval suite (uses the API)
+pytest                        # tests, no API key needed
+```
+
+Your data lives in `~/.personal-agent/` (change it with `AGENT_DATA_DIR`). Other
+settings are in [`.env.example`](.env.example).
+
+## Project layout
+
+```
+src/personal_agent/
+  agent.py        the agent loop: tool calls, approvals, step limit, tracing
+  tools/          tasks, calendar, notes, files, clock, optional RAG bridge
+  evaluation.py   eval harness: set up a world, run, check the resulting state
+  cli.py          terminal chat, one-shot requests, eval runner
+  storage.py      SQLite
+app/              Streamlit web app
+eval/tasks.yaml   eval tasks
+tests/            unit tests with a scripted fake model (no API calls)
+```
+
+## Stack
+
+Python · Claude API (Opus 5.5, tool use, server-side web search) · SQLite ·
+Streamlit · pytest · ruff · GitHub Actions
+
+## License
+
+MIT

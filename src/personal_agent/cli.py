@@ -1,0 +1,201 @@
+"""Command line: chat with the agent, run one request, or run the eval suite."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+from .agent import Agent
+from .config import Settings
+from .events import (
+    AssistantText,
+    Event,
+    Final,
+    ServerToolCall,
+    ServerToolResult,
+    ToolCall,
+    ToolResult,
+)
+from .tools import build_registry
+
+DIM, BOLD, RED, GREEN, YELLOW, RESET = (
+    "\033[2m", "\033[1m", "\033[31m", "\033[32m", "\033[33m", "\033[0m"
+)
+
+
+def _short(value: object, limit: int = 120) -> str:
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
+def render(event: Event) -> None:
+    if isinstance(event, AssistantText):
+        print(event.text.strip())
+    elif isinstance(event, ToolCall):
+        args = ", ".join(f"{k}={_short(v, 40)}" for k, v in event.input.items())
+        print(f"{DIM}→ {event.name}({args}){RESET}")
+    elif isinstance(event, ToolResult):
+        color = RED if event.is_error or event.declined else DIM
+        print(f"{color}  ← {_short(event.content)}{RESET}")
+    elif isinstance(event, ServerToolCall):
+        print(f"{DIM}→ {event.name} {_short(event.input, 80)}{RESET}")
+    elif isinstance(event, ServerToolResult):
+        print(f"{DIM}  ← {_short(event.summary)}{RESET}")
+    elif isinstance(event, Final):
+        print(
+            f"{DIM}[{event.steps} steps · {event.seconds:.0f}s · "
+            f"{event.usage.input_tokens + event.usage.cache_read_input_tokens:,} in / "
+            f"{event.usage.output_tokens:,} out tokens · ${event.cost:.3f}]{RESET}"
+        )
+
+
+def ask_approval(calls: list[ToolCall]) -> dict[str, bool]:
+    decisions = {}
+    for call in calls:
+        print(f"{YELLOW}{BOLD}Approve {call.name}?{RESET} {_short(call.input, 200)}")
+        answer = input(f"{YELLOW}  [y/N] {RESET}").strip().lower()
+        decisions[call.id] = answer in ("y", "yes")
+    return decisions
+
+
+def _client():
+    import anthropic
+
+    return anthropic.Anthropic()
+
+
+def _settings(args: argparse.Namespace) -> Settings:
+    settings = Settings()
+    if args.model:
+        settings.model = args.model
+    if args.effort:
+        settings.effort = args.effort
+    if args.no_web:
+        settings.web = False
+    if args.data_dir:
+        settings.data_dir = Path(args.data_dir).expanduser()
+    if getattr(args, "yes", False):
+        settings.approval = "never"
+    return settings
+
+
+def _print_state(agent: Agent, what: str) -> None:
+    store = agent.registry.ctx.store
+    if what == "tasks":
+        for t in store.query("SELECT * FROM tasks WHERE done = 0 ORDER BY due IS NULL, due"):
+            print(f"  #{t['id']} {t['title']}" + (f"  (due {t['due']})" if t["due"] else ""))
+    elif what == "events":
+        for e in store.query("SELECT * FROM events ORDER BY start"):
+            print(f"  #{e['id']} {e['start'].replace('T', ' ')[:16]}  {e['title']}")
+    elif what == "notes":
+        for n in store.query("SELECT * FROM notes ORDER BY id DESC"):
+            print(f"  #{n['id']} {n['title']}: {_short(n['body'], 80)}")
+
+
+def cmd_chat(args: argparse.Namespace) -> None:
+    settings = _settings(args)
+    agent = Agent(_client(), build_registry(settings), settings)
+    print(f"{BOLD}Personal agent{RESET} ({settings.model}, effort {settings.effort}). "
+          f"Data in {settings.data_dir}")
+    print(f"{DIM}Commands: /tasks /events /notes /cost /reset /quit{RESET}")
+    while True:
+        try:
+            text = input(f"\n{GREEN}you ›{RESET} ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print()
+            return
+        if not text:
+            continue
+        if text in ("/quit", "/exit"):
+            return
+        if text in ("/tasks", "/events", "/notes"):
+            _print_state(agent, text[1:])
+            continue
+        if text == "/cost":
+            print(f"  ${agent.usage.cost(settings.model):.3f} this session")
+            continue
+        if text == "/reset":
+            agent = Agent(agent.client, agent.registry, settings)
+            print("  Conversation cleared (tasks, events and notes are kept).")
+            continue
+        try:
+            agent.run(text, approve=ask_approval, on_event=render)
+        except Exception as exc:  # noqa: BLE001 - keep the chat alive on API errors
+            print(f"{RED}Error: {exc}{RESET}")
+        if args.trace:
+            agent.save_trace(Path(args.trace))
+
+
+def cmd_ask(args: argparse.Namespace) -> None:
+    settings = _settings(args)
+    agent = Agent(_client(), build_registry(settings), settings)
+    agent.run(args.request, approve=ask_approval, on_event=render)
+    if args.trace:
+        agent.save_trace(Path(args.trace))
+
+
+def cmd_eval(args: argparse.Namespace) -> None:
+    from .evaluation import load_tasks, run_eval, save_report, write_readme_table
+
+    root = Path(args.tasks).resolve().parent.parent
+    tasks = load_tasks(Path(args.tasks), args.only.split(",") if args.only else None)
+    client = _client()
+    reports = []
+    for effort in args.efforts.split(","):
+        settings = _settings(args)
+        settings.effort = effort
+        label = f"{settings.model} / {effort}"
+        print(f"\n{BOLD}{label}{RESET}: {len(tasks)} tasks")
+        report = run_eval(client, tasks, settings, label)
+        reports.append(report)
+        path = save_report(report, root / "eval" / "results")
+        s = report.summary
+        print(f"  success {s['task_success']:.0%}, avg ${s['avg_cost_usd']:.3f}, saved {path.name}")
+    if args.update_readme and write_readme_table(root / "README.md", reports):
+        print("README results table updated.")
+
+
+def main(argv: list[str] | None = None) -> None:
+    load_dotenv()
+    parser = argparse.ArgumentParser(prog="agent", description=__doc__)
+    parser.add_argument("--model")
+    parser.add_argument("--effort", choices=["low", "medium", "high", "xhigh", "max"])
+    parser.add_argument("--no-web", action="store_true", help="turn off web search and fetch")
+    parser.add_argument("--data-dir", help="where tasks, events, notes and files live")
+    sub = parser.add_subparsers(dest="command")
+
+    chat = sub.add_parser("chat", help="interactive chat (default)")
+    chat.add_argument("--trace", help="write a JSONL trace of model steps to this file")
+    chat.set_defaults(func=cmd_chat)
+
+    ask = sub.add_parser("ask", help="run one request and exit")
+    ask.add_argument("request")
+    ask.add_argument("--yes", action="store_true", help="approve every tool call")
+    ask.add_argument("--trace")
+    ask.set_defaults(func=cmd_ask)
+
+    ev = sub.add_parser("eval", help="run the eval suite (uses the API, costs money)")
+    ev.add_argument("--tasks", default="eval/tasks.yaml")
+    ev.add_argument("--only", help="comma-separated task ids")
+    ev.add_argument("--efforts", default="medium", help="e.g. low,medium,high")
+    ev.add_argument("--update-readme", action="store_true")
+    ev.set_defaults(func=cmd_eval)
+
+    args = parser.parse_args(argv)
+    if not getattr(args, "func", None):
+        args.func, args.trace = cmd_chat, None
+    if not hasattr(args, "trace"):
+        args.trace = None
+    if args.trace:
+        args.trace = args.trace.replace("{now}", datetime.now().strftime("%Y%m%d-%H%M%S"))
+    args.func(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

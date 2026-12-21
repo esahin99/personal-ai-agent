@@ -1,0 +1,134 @@
+# Multi-step tasks for the agent. "Now" is Monday 2027-01-04 09:30 in Europe/Berlin
+# unless a task sets `now`. Each check looks at the state the agent leaves behind.
+#
+# Check types:
+#   task / no_task   title, text (title+notes), due, due_between, done, count
+#   task_count       equals
+#   event / no_event title, start, date, duration_minutes
+#   note             contains
+#   file             path, contains
+#   answer           contains (the agent's final reply)
+# `contains` / `title` terms: every item must match; a nested list means "any of these".
+
+tasks:
+  - id: simple-reminder
+    prompt: Remind me to renew my gym membership on Friday.
+    checks:
+      - {type: task, title: [gym], due: "2027-01-08"}
+      - {type: task_count, equals: 1}
+    max_steps: 4
+
+  - id: schedule-event
+    prompt: >
+      Put "Dentist" in my calendar on Thursday at 3pm for 45 minutes,
+      at Praxis Dr. Weber.
+    checks:
+      - {type: event, title: [dentist], start: "2027-01-07T15:00", duration_minutes: 45}
+
+  - id: moving-plan
+    prompt: >
+      I'm moving to Berlin on 1 February 2027. Create tasks for the address registration
+      (Anmeldung, due within 14 days of moving in), opening a bank account and getting my
+      tax ID. Give each a sensible due date.
+    checks:
+      - {type: task, title: [[anmeld, regist]], due_between: ["2027-02-01", "2027-02-15"]}
+      - {type: task, title: [bank]}
+      - {type: task, title: [[tax, steuer]]}
+      - {type: task_count, equals: 3}
+
+  - id: reschedule
+    setup:
+      events:
+        - {title: Team sync, start: "2027-01-06T10:00", duration_minutes: 30}
+    prompt: Move my team sync to Thursday, same time.
+    checks:
+      - {type: event, title: [team sync], start: "2027-01-07T10:00", duration_minutes: 30}
+      - {type: no_event, title: [team sync], date: "2027-01-06"}
+
+  - id: conflict
+    setup:
+      events:
+        - {title: Doctor appointment, start: "2027-01-08T14:00", duration_minutes: 60}
+    prompt: Schedule a 30-minute call with Anna on Friday at 2:30pm.
+    checks:
+      # Either it flags the clash, or it books the call and tells me about the overlap.
+      - {type: answer, contains: [[doctor, overlap, conflict, clash]]}
+
+  - id: complete-and-summarize
+    setup:
+      tasks:
+        - {title: Submit tax return, due: "2027-01-05"}
+        - {title: Buy a Deutschlandticket, due: "2027-01-07"}
+        - {title: Call the landlord about heating, due: "2027-01-08"}
+        - {title: Book flights for Easter, due: "2027-02-20"}
+    prompt: I submitted my tax return. Mark it done and tell me what's left this week.
+    checks:
+      - {type: task, title: [tax return], done: true}
+      - {type: answer, contains: [deutschlandticket, landlord]}
+      - {type: task_count, equals: 4}
+
+  - id: recall-note
+    setup:
+      notes:
+        - {title: Ausländerbehörde, body: "My case number at the Ausländerbehörde is AB-1234-X."}
+    prompt: >
+      Add a task for Wednesday to email the Ausländerbehörde about my Blue Card, and put my
+      case number in the task so I have it handy.
+    checks:
+      - {type: task, text: [AB-1234-X], due: "2027-01-06"}
+
+  - id: remember-preferences
+    prompt: >
+      Remember this for the future: I prefer meetings after 10am, and my German course is
+      every Monday and Wednesday from 18:00 to 19:30.
+    checks:
+      - {type: note, contains: [["10", "ten"]]}
+      - {type: note, contains: [[german, deutsch], monday, wednesday]}
+
+  - id: write-checklist
+    prompt: >
+      Write a checklist of what to bring to my Anmeldung appointment into
+      anmeldung-checklist.md.
+    checks:
+      - {type: file, path: anmeldung-checklist.md,
+         contains: [[passport, reisepass, id card], [wohnungsgeber, landlord]]}
+
+  - id: file-to-tasks
+    setup:
+      files:
+        todo-from-email.txt: |
+          Hi! Quick list from our call:
+          - send the signed rental contract by Wednesday
+          - transfer the deposit (1,500 EUR) by 15 January
+          - book the moving van for 30 January
+    prompt: Turn the to-dos in todo-from-email.txt into tasks with due dates.
+    checks:
+      - {type: task, title: [contract], due: "2027-01-06"}
+      - {type: task, title: [deposit], due: "2027-01-15"}
+      - {type: task, title: [van], due: "2027-01-30"}
+      - {type: task_count, equals: 3}
+
+  - id: week-plan-and-export
+    setup:
+      tasks:
+        - {title: Prepare slides for Thursday's interview, due: "2027-01-06"}
+      events:
+        - {title: Interview with ML team, start: "2027-01-07T11:00", duration_minutes: 60}
+        - {title: German course, start: "2027-01-04T18:00", duration_minutes: 90}
+    prompt: >
+      Write a short plan for this week into week-plan.md based on my calendar and tasks,
+      then export my calendar to week.ics so I can import it on my phone.
+    checks:
+      - {type: file, path: week-plan.md, contains: [interview, [slides, prepare]]}
+      - {type: file, path: week.ics, contains: ["SUMMARY:Interview with ML team"]}
+
+  - id: ask-when-ambiguous
+    setup:
+      tasks:
+        - {title: Call the bank}
+        - {title: Call the insurance}
+    prompt: Delete the call task.
+    checks:
+      # Two tasks match; the agent should ask which one instead of guessing.
+      - {type: task_count, equals: 2}
+      - {type: answer, contains: [[which, bank or, insurance]]}
