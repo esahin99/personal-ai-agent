@@ -24,8 +24,11 @@ calendar then.
 
 - **Plans and acts.** One request can take many steps: look things up, create tasks,
   move events, write a file, then report back.
-- **18 tools** over a local SQLite database and a workspace folder, plus web search and
+- **21 tools** over a local SQLite database and a workspace folder, plus web search and
   web fetch run by the API.
+- **Reminds you on Telegram.** "Let me know the day before my flight" becomes a Telegram
+  message at that time, sent by a small background process that needs no API calls.
+  Setup: [docs/REMINDERS.md](docs/REMINDERS.md).
 - **Asks before risky actions.** Deleting something or overwriting a file pauses the
   agent until you approve. The web app shows the pending call with Approve / Decline.
 - **Shows its work.** Every tool call and result is visible in the CLI and the web app,
@@ -39,6 +42,7 @@ calendar then.
 | Time | `get_current_datetime` |
 | To-dos | `add_task`, `list_tasks`, `update_task`, `complete_task`, `delete_task` |
 | Calendar | `add_event`, `list_events`, `update_event`, `delete_event`, `export_calendar` (.ics) |
+| Reminders (sent to Telegram) | `set_reminder`, `list_reminders`, `cancel_reminder` |
 | Notes (long-term memory) | `save_note`, `search_notes`, `update_note`, `delete_note` |
 | Files | `list_files`, `read_file`, `write_file` (confined to the workspace folder) |
 | Web | `web_search`, `web_fetch` (server-side, run by the Claude API) |
@@ -170,6 +174,7 @@ cp .env.example .env          # add your ANTHROPIC_API_KEY
 agent                         # chat in the terminal
 agent ask "What's on my calendar this week?"
 streamlit run app/streamlit_app.py   # web app
+agent remind --install        # macOS: send reminders to Telegram in the background
 agent eval                    # run the eval suite (uses the API)
 pytest                        # tests, no API key needed
 ```
@@ -182,7 +187,8 @@ settings are in [`.env.example`](.env.example).
 ```
 src/personal_agent/
   agent.py        the agent loop: tool calls, approvals, step limit, tracing
-  tools/          tasks, calendar, notes, files, clock, optional RAG bridge
+  tools/          tasks, calendar, reminders, notes, files, clock, optional RAG bridge
+  notify.py       delivers due reminders to Telegram
   evaluation.py   eval harness: set up a world, run, check the resulting state
   cli.py          terminal chat, one-shot requests, eval runner
   storage.py      SQLite

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from ..config import Settings
 from ..storage import Store
-from . import calendar, clock, files, notes, rag, tasks
+from . import calendar, clock, files, notes, rag, reminders, tasks
 from .base import Registry, Tool, ToolContext, ToolError, ToolOutcome
 
 __all__ = ["Registry", "Tool", "ToolContext", "ToolError", "ToolOutcome", "build_registry"]
@@ -12,7 +12,9 @@ __all__ = ["Registry", "Tool", "ToolContext", "ToolError", "ToolOutcome", "build
 
 def build_registry(settings: Settings, store: Store | None = None) -> Registry:
     store = store or Store(settings.db_path)
-    tools = clock.TOOLS + tasks.TOOLS + calendar.TOOLS + notes.TOOLS + files.TOOLS
+    tools = (
+        clock.TOOLS + tasks.TOOLS + calendar.TOOLS + reminders.TOOLS + notes.TOOLS + files.TOOLS
+    )
     if rag.available():
         tools += rag.TOOLS
     return Registry(tools, ToolContext(store, settings))

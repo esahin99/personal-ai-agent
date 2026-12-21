@@ -35,6 +35,13 @@ class Settings:
     # Put saved notes (preferences, rules, facts) in front of each request.
     recall_notes: bool = field(default_factory=lambda: _env("AGENT_RECALL", "1") != "0")
     trace_dir: Path | None = None
+    # Reminders go to Telegram when both are set (see docs/REMINDERS.md).
+    telegram_token: str = field(default_factory=lambda: _env("TELEGRAM_BOT_TOKEN", ""))
+    telegram_chat_id: str = field(default_factory=lambda: _env("TELEGRAM_CHAT_ID", ""))
+
+    @property
+    def telegram_configured(self) -> bool:
+        return bool(self.telegram_token and self.telegram_chat_id)
 
     @property
     def db_path(self) -> Path:

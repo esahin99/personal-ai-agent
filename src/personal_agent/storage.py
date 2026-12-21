@@ -35,6 +35,13 @@ CREATE TABLE IF NOT EXISTS notes (
     tags TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
+CREATE TABLE IF NOT EXISTS reminders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    message TEXT NOT NULL,
+    remind_at TEXT NOT NULL,
+    sent_at TEXT,
+    cancelled INTEGER NOT NULL DEFAULT 0
+);
 """
 
 

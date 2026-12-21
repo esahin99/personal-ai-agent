@@ -93,6 +93,10 @@ def _print_state(agent: Agent, what: str) -> None:
     elif what == "events":
         for e in store.query("SELECT * FROM events ORDER BY start"):
             print(f"  #{e['id']} {e['start'].replace('T', ' ')[:16]}  {e['title']}")
+    elif what == "reminders":
+        for r in store.query("SELECT * FROM reminders WHERE sent_at IS NULL AND cancelled = 0 "
+                             "ORDER BY remind_at"):
+            print(f"  #{r['id']} {r['remind_at'].replace('T', ' ')[:16]}  {r['message']}")
     elif what == "notes":
         for n in store.query("SELECT * FROM notes ORDER BY id DESC"):
             print(f"  #{n['id']} {n['title']}: {_short(n['body'], 80)}")
@@ -103,7 +107,7 @@ def cmd_chat(args: argparse.Namespace) -> None:
     agent = Agent(_client(), build_registry(settings), settings)
     print(f"{BOLD}Personal agent{RESET} ({settings.model}, effort {settings.effort}). "
           f"Data in {settings.data_dir}")
-    print(f"{DIM}Commands: /tasks /events /notes /cost /reset /quit{RESET}")
+    print(f"{DIM}Commands: /tasks /events /notes /reminders /cost /reset /quit{RESET}")
     while True:
         try:
             text = input(f"\n{GREEN}you ›{RESET} ").strip()
@@ -114,7 +118,7 @@ def cmd_chat(args: argparse.Namespace) -> None:
             continue
         if text in ("/quit", "/exit"):
             return
-        if text in ("/tasks", "/events", "/notes"):
+        if text in ("/tasks", "/events", "/notes", "/reminders"):
             _print_state(agent, text[1:])
             continue
         if text == "/cost":
@@ -184,6 +188,52 @@ def cmd_eval_report(args: argparse.Namespace) -> None:
         print("README results table updated.")
 
 
+def cmd_remind(args: argparse.Namespace) -> None:
+    from .notify import run_forever
+
+    if args.install or args.uninstall:
+        from . import launchd
+
+        print(launchd.install(Path.cwd()) if args.install else launchd.uninstall())
+        return
+    try:
+        run_forever(_settings(args), interval=args.interval, once=args.once)
+    except KeyboardInterrupt:
+        print()
+
+
+def cmd_telegram_setup(args: argparse.Namespace) -> None:
+    from .notify import NotifyError, TelegramSender, find_chat_ids
+
+    settings = _settings(args)
+    if not settings.telegram_token:
+        print("Set TELEGRAM_BOT_TOKEN in .env first (see docs/REMINDERS.md).")
+        return
+    if settings.telegram_chat_id:
+        try:
+            TelegramSender(settings.telegram_token, settings.telegram_chat_id)(
+                "✅ Personal agent reminders are working."
+            )
+        except NotifyError as exc:
+            print(exc)
+            return
+        print("Sent a test message. Check Telegram.")
+        return
+    try:
+        chats = find_chat_ids(settings.telegram_token)
+    except NotifyError as exc:
+        print(exc)
+        return
+    if not chats:
+        print("No messages found. Open your bot in Telegram, send it any message, "
+              "then run this again.")
+        return
+    for chat in chats:
+        print(f"Found chat with {chat['name']}: add this line to .env\n"
+              f"  TELEGRAM_CHAT_ID={chat['chat_id']}")
+    print("Then run `agent telegram-setup` once more to send a test message.")
+
+
 def main(argv: list[str] | None = None) -> None:
     load_dotenv()
     parser = argparse.ArgumentParser(prog="agent", description=__doc__)
@@ -220,6 +270,17 @@ def main(argv: list[str] | None = None) -> None:
     rep.add_argument("--match", default="", help="only settings whose label contains this")
     rep.add_argument("--update-readme", action="store_true")
     rep.set_defaults(func=cmd_eval_report)
+
+    remind = sub.add_parser("remind", help="deliver due reminders (Telegram); no API costs")
+    remind.add_argument("--interval", type=int, default=60, help="seconds between checks")
+    remind.add_argument("--once", action="store_true", help="check once and exit")
+    remind.add_argument("--install", action="store_true",
+                        help="macOS: keep running in the background, also after restarts")
+    remind.add_argument("--uninstall", action="store_true", help="remove the background service")
+    remind.set_defaults(func=cmd_remind)
+
+    tg = sub.add_parser("telegram-setup", help="find your chat id and send a test message")
+    tg.set_defaults(func=cmd_telegram_setup)
 
     args = parser.parse_args(argv)
     if not getattr(args, "func", None):
