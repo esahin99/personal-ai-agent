@@ -10,6 +10,7 @@ from personal_agent.evaluation import (
     load_tasks,
     run_check,
     run_task,
+    save_report,
     setup_world,
     write_readme_table,
 )
@@ -65,3 +66,8 @@ def test_readme_table_is_replaced_between_markers(tmp_path):
     content = readme.read_text()
     assert "old" not in content and "| claude-opus-5-5 / medium |" in content
     assert content.endswith("more\n")
+
+
+def test_report_file_name_is_safe(tmp_path):
+    path = save_report(Report("claude-opus-5-5 / low"), tmp_path)
+    assert path.exists() and "/" not in path.name and " " not in path.name

@@ -100,7 +100,7 @@ tasks:
           Hi! Quick list from our call:
           - send the signed rental contract by Wednesday
           - transfer the deposit (1,500 EUR) by 15 January
-          - book the moving van for 30 January
+          - pick up the moving van on 30 January
     prompt: Turn the to-dos in todo-from-email.txt into tasks with due dates.
     checks:
       - {type: task, title: [contract], due: "2027-01-06"}

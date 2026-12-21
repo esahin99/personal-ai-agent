@@ -9,6 +9,7 @@ than the exact tool calls lets the agent reach the goal any way it likes.
 from __future__ import annotations
 
 import json
+import re
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -38,6 +39,8 @@ class TaskResult:
     seconds: float
     answer: str
     error: str = ""
+    # What the agent left behind, so a failed check can be debugged from the report.
+    state: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -201,6 +204,16 @@ def run_task(client: Any, task: dict[str, Any], base: Settings) -> TaskResult:
         checks = [(_describe(c), run_check(registry.ctx, c, final.text)) for c in task["checks"]]
         if "max_steps" in task:
             checks.append((f"steps <= {task['max_steps']}", final.steps <= task["max_steps"]))
+        state = {
+            "tasks": [
+                {k: t[k] for k in ("title", "due", "done", "notes")}
+                for t in store.query("SELECT * FROM tasks")
+            ],
+            "events": [
+                {k: e[k] for k in ("title", "start", "end")}
+                for e in store.query("SELECT * FROM events")
+            ],
+        }
         store.conn.close()
         return TaskResult(
             id=task["id"],
@@ -211,6 +224,7 @@ def run_task(client: Any, task: dict[str, Any], base: Settings) -> TaskResult:
             cost=final.cost,
             seconds=round(time.perf_counter() - started, 2),
             answer=final.text,
+            state=state,
         )
 
 
@@ -227,6 +241,11 @@ def run_eval(
             for desc, ok in result.checks:
                 if not ok:
                     print(f"         failed: {desc}")
+            if not result.passed and result.state:
+                for t in result.state["tasks"]:
+                    print(f"         task: {t['title']!r} due={t['due']} done={bool(t['done'])}")
+                for e in result.state["events"]:
+                    print(f"         event: {e['title']!r} {e['start']} to {e['end']}")
             if result.error:
                 print(f"         error: {result.error}")
     return report
@@ -235,7 +254,8 @@ def run_eval(
 def save_report(report: Report, out_dir: Path) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
-    path = out_dir / f"run-{report.label}-{stamp}.json"
+    slug = re.sub(r"[^A-Za-z0-9.-]+", "-", report.label).strip("-")
+    path = out_dir / f"run-{slug}-{stamp}.json"
     data = {"summary": report.summary, "results": [r.__dict__ for r in report.results]}
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     return path
