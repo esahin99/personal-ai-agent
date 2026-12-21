@@ -84,8 +84,18 @@ def test_approval_policy(registry):
     assert not registry.needs_approval("delete_task", {"task_id": 1})
 
 
-def test_schemas_are_strict(registry):
+def test_schemas_stay_within_strict_limits(registry):
+    # The API rejects requests whose strict tools have more than 24 optional parameters.
+    strict = [t for t in registry.tools.values() if t.strict]
+    assert sum(t.optional_count() for t in strict) <= 24
+    assert len(strict) >= len(registry.tools) - 3
     for schema in registry.schemas():
-        assert schema["strict"] is True
         assert schema["input_schema"]["additionalProperties"] is False
         assert set(schema["input_schema"]["required"]) <= set(schema["input_schema"]["properties"])
+
+
+def test_non_strict_tools_reject_bad_input(registry):
+    outcome = registry.run("update_task", {"task_id": 1, "colour": "red"})
+    assert outcome.is_error and "colour" in outcome.content
+    outcome = registry.run("update_event", {"title": "x"})
+    assert outcome.is_error and "event_id" in outcome.content

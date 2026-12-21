@@ -87,6 +87,7 @@ TOOLS = [
         {"note_id": {"type": "integer"}, "title": {"type": "string"}, "body": {"type": "string"}},
         ["note_id"],
         risk=WRITE,
+        strict=False,
     ),
     Tool(
         "delete_note", "Delete a saved note.", delete_note,

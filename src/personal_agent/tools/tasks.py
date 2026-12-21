@@ -115,6 +115,7 @@ TOOLS = [
          "notes": {"type": "string"}},
         ["task_id"],
         risk=WRITE,
+        strict=False,
     ),
     Tool("complete_task", "Mark a task as done.", complete_task, _ID, ["task_id"], risk=WRITE),
     Tool(

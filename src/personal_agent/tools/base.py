@@ -52,9 +52,13 @@ class Tool:
     # Either a fixed level or a function of (ctx, input), e.g. write_file is only
     # risky when it would overwrite an existing file.
     risk: str | Callable[[ToolContext, dict[str, Any]], str] = READ
+    # Strict mode guarantees the input matches the schema, but the API caps the optional
+    # parameters across all strict tools (24), so tools with many optional fields opt out
+    # and are checked in run() instead.
+    strict: bool = True
 
     def schema(self) -> dict[str, Any]:
-        return {
+        schema: dict[str, Any] = {
             "name": self.name,
             "description": self.description,
             "input_schema": {
@@ -63,9 +67,13 @@ class Tool:
                 "required": self.required,
                 "additionalProperties": False,
             },
-            # Strict mode guarantees the input matches the schema.
-            "strict": True,
         }
+        if self.strict:
+            schema["strict"] = True
+        return schema
+
+    def optional_count(self) -> int:
+        return len(set(self.properties) - set(self.required))
 
     def risk_of(self, ctx: ToolContext, tool_input: dict[str, Any]) -> str:
         return self.risk(ctx, tool_input) if callable(self.risk) else self.risk
@@ -99,6 +107,13 @@ class Registry:
         tool = self.tools.get(name)
         if tool is None:
             return ToolOutcome(f"Unknown tool: {name}", is_error=True)
+        unknown = set(tool_input) - set(tool.properties)
+        missing = set(tool.required) - set(tool_input)
+        if unknown or missing:
+            return ToolOutcome(
+                f"Invalid input for {name}: unknown {sorted(unknown)}, missing {sorted(missing)}",
+                is_error=True,
+            )
         try:
             result = tool.func(self.ctx, **tool_input)
         except ToolError as exc:

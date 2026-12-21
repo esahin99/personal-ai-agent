@@ -172,6 +172,7 @@ TOOLS = [
         },
         ["event_id"],
         risk=WRITE,
+        strict=False,
     ),
     Tool(
         "delete_event",

@@ -320,6 +320,10 @@ def run_eval(
                     print(f"         event: {e['title']!r} {e['start']} to {e['end']}{where}")
             if result.error:
                 print(f"         error: {result.error}")
+        if result.error.startswith(("BadRequestError", "AuthenticationError")):
+            # The request itself is wrong; every other task would fail the same way.
+            print("  Stopping: the API rejected the request. Fix the error above first.")
+            raise SystemExit(1)
     return report
 
 
