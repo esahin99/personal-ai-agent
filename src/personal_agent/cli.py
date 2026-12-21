@@ -5,12 +5,14 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shutil
 import sys
 from datetime import datetime
 from pathlib import Path
 
 from dotenv import load_dotenv
 
+from . import commands
 from .agent import Agent
 from .config import Settings
 from .events import (
@@ -91,21 +93,50 @@ def _settings(args: argparse.Namespace) -> Settings:
     return settings
 
 
-def _print_state(agent: Agent, what: str) -> None:
-    store = agent.registry.ctx.store
-    if what == "tasks":
-        for t in store.query("SELECT * FROM tasks WHERE done = 0 ORDER BY due IS NULL, due"):
-            print(f"  #{t['id']} {t['title']}" + (f"  (due {t['due']})" if t["due"] else ""))
-    elif what == "events":
-        for e in store.query("SELECT * FROM events ORDER BY start"):
-            print(f"  #{e['id']} {e['start'].replace('T', ' ')[:16]}  {e['title']}")
-    elif what == "reminders":
-        for r in store.query("SELECT * FROM reminders WHERE sent_at IS NULL AND cancelled = 0 "
-                             "ORDER BY remind_at"):
-            print(f"  #{r['id']} {r['remind_at'].replace('T', ' ')[:16]}  {r['message']}")
-    elif what == "notes":
-        for n in store.query("SELECT * FROM notes ORDER BY id DESC"):
-            print(f"  #{n['id']} {n['title']}: {_short(n['body'], 80)}")
+def _print_view(view: commands.View) -> None:
+    """Draw a command's view as an aligned table, flagged rows coloured."""
+    print(f"\n  {BOLD}{view.title}{RESET}")
+    if not view.rows:
+        print(f"  {DIM}{view.empty}{RESET}")
+        return
+    width = shutil.get_terminal_size((100, 20)).columns - 4
+    widths = [max(len(h), *(len(r[i]) for r in view.rows)) for i, h in enumerate(view.columns)]
+    # Give the widest column whatever room is left so lines don't wrap.
+    widest = widths.index(max(widths))
+    room = width - (sum(widths) - widths[widest]) - 2 * len(widths)
+    widths[widest] = max(12, min(widths[widest], room))
+
+    def line(cells: list[str]) -> str:
+        return "  ".join(_short(c, w).ljust(w) for c, w in zip(cells, widths, strict=True)).rstrip()
+
+    print(f"  {DIM}{line(view.columns)}{RESET}")
+    colours = {"overdue": RED, "high": YELLOW, "today": GREEN}
+    for row, flag in view.flagged():
+        print(f"  {colours.get(flag, '')}{line(row)}{RESET if flag else ''}")
+    if view.footnote:
+        print(f"  {DIM}{view.footnote}{RESET}")
+
+
+def run_command(text: str, agent: Agent, settings: Settings) -> str | None:
+    """Handle a slash command. Returns "quit", "reset" or None (handled, keep chatting)."""
+    command = commands.find(text)
+    if command is None:
+        print(f"  {YELLOW}{commands.suggest(text)}{RESET}")
+        return None
+    if command.name == "/quit":
+        return "quit"
+    if command.name == "/reset":
+        print("  Conversation cleared (tasks, events, notes and reminders are kept).")
+        return "reset"
+    if command.name == "/help":
+        _print_view(commands.help_view(cli=True))
+    elif command.name == "/cost":
+        u = agent.usage
+        print(f"  ${u.cost(settings.model):.3f} this session · {u.input_tokens:,} in, "
+              f"{u.cache_read_input_tokens:,} cached, {u.output_tokens:,} out tokens")
+    else:
+        _print_view(commands.view_for(agent.registry.ctx, command))
+    return None
 
 
 def cmd_chat(args: argparse.Namespace) -> None:
@@ -113,7 +144,7 @@ def cmd_chat(args: argparse.Namespace) -> None:
     agent = Agent(_client(), build_registry(settings), settings)
     print(f"{BOLD}Personal agent{RESET} ({settings.model}, effort {settings.effort}). "
           f"Data in {settings.data_dir}")
-    print(f"{DIM}Commands: /tasks /events /notes /reminders /cost /reset /quit{RESET}")
+    print(f"{DIM}Type /help for commands: /today /events /tasks /reminders /notes /files{RESET}")
     while True:
         try:
             text = input(f"\n{GREEN}you ›{RESET} ").strip()
@@ -122,17 +153,12 @@ def cmd_chat(args: argparse.Namespace) -> None:
             return
         if not text:
             continue
-        if text in ("/quit", "/exit"):
-            return
-        if text in ("/tasks", "/events", "/notes", "/reminders"):
-            _print_state(agent, text[1:])
-            continue
-        if text == "/cost":
-            print(f"  ${agent.usage.cost(settings.model):.3f} this session")
-            continue
-        if text == "/reset":
-            agent = Agent(agent.client, agent.registry, settings)
-            print("  Conversation cleared (tasks, events and notes are kept).")
+        if text.startswith("/"):
+            action = run_command(text, agent, settings)
+            if action == "quit":
+                return
+            if action == "reset":
+                agent = Agent(agent.client, agent.registry, settings)
             continue
         try:
             agent.run(text, approve=ask_approval, on_event=render)

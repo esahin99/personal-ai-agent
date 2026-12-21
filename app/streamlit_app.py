@@ -23,6 +23,7 @@ from zoneinfo import ZoneInfo
 import streamlit as st
 from dotenv import load_dotenv
 
+from personal_agent import commands
 from personal_agent.agent import Agent
 from personal_agent.config import Settings
 from personal_agent.demo import demo_world
@@ -389,8 +390,72 @@ def footer() -> None:
     )
 
 
+CHIPS = ["/today", "/events", "/tasks", "/reminders", "/notes", "/files", "/help"]
+
+
+def view_html(view: commands.View) -> str:
+    """A slash command's result as a table card."""
+    head = "".join(f"<th>{esc(c)}</th>" for c in view.columns)
+    rows = "".join(
+        f'<tr class="{flag}">' + "".join(f"<td>{esc(c)}</td>" for c in row) + "</tr>"
+        for row, flag in view.flagged()
+    )
+    body = (
+        f'<div class="cmd-scroll"><table class="cmd-table"><thead><tr>{head}</tr></thead>'
+        f"<tbody>{rows}</tbody></table></div>"
+        if view.rows
+        else f'<div class="muted">{esc(view.empty)}</div>'
+    )
+    foot = f'<div class="cmd-foot">{esc(view.footnote)}</div>' if view.footnote else ""
+    count = f'<span class="cmd-count">{len(view.rows)}</span>' if view.rows else ""
+    return f'<div class="cmd-title">{esc(view.title)}{count}</div>{body}{foot}'
+
+
+def run_command(ss, agent: Agent, text: str) -> None:
+    """Answer a slash command locally: no model call, and it doesn't count toward the limits."""
+    command = commands.find(text)
+    if command and command.name == "/reset":
+        ss.agent = Agent(agent.client, agent.registry, agent.settings)
+        ss.history = [{"role": "command", "text": "/reset", "html": (
+            '<div class="cmd-title">New conversation</div><div class="muted">The agent has '
+            "forgotten the chat so far. Your calendar, tasks, notes and reminders are kept."
+            "</div>")}]
+        return
+    if command is None or command.cli_only:
+        card = f'<div class="muted">{esc(commands.suggest(text))}</div>'
+    elif command.name == "/help":
+        card = view_html(commands.help_view(cli=False))
+    elif command.name == "/cost":
+        u = agent.usage
+        card = view_html(commands.View("This conversation", ["", ""], [
+            ["Cost", f"${u.cost(agent.settings.model):.3f}"],
+            ["Input tokens", f"{u.input_tokens:,}"],
+            ["Cached input tokens", f"{u.cache_read_input_tokens:,}"],
+            ["Output tokens", f"{u.output_tokens:,}"],
+        ]))
+    else:
+        card = view_html(commands.view_for(agent.registry.ctx, command))
+    ss.history.append({"role": "command", "text": text.strip(), "html": card})
+
+
+def command_bar() -> str | None:
+    """Chips for the slash commands; returns the one clicked."""
+    clicked = None
+    with st.container(key="commands"):
+        st.html('<div class="section-label">Commands <span class="cmd-hint">instant, no AI '
+                "cost · or type them in the box</span></div>")
+        for col, name in zip(st.columns(len(CHIPS)), CHIPS, strict=True):
+            if col.button(name, key=f"cmd-{name[1:]}", use_container_width=True):
+                clicked = name
+    return clicked
+
+
 def render_history(ss) -> None:
     for i, turn in enumerate(ss.history):
+        if turn["role"] == "command":
+            st.html(f'<div class="msg-user"><div class="bubble cmd-bubble">{esc(turn["text"])}'
+                    f'</div></div><div class="cmd-card">{turn["html"]}</div>')
+            continue
         if turn["role"] == "user":
             st.html(f'<div class="msg-user"><div class="bubble">{esc(turn["text"])}</div></div>')
             continue
@@ -484,10 +549,14 @@ def chat(ss, agent: Agent) -> None:
         approval(ss, agent)
         return
 
-    prompt = st.chat_input("Plan, schedule, remember, remind…")
-    prompt = prompt or ss.pop("queued", None)
+    clicked = command_bar()
+    prompt = st.chat_input("Ask anything, or type / for a command…")
+    prompt = clicked or prompt or ss.pop("queued", None)
     if not prompt:
         return
+    if prompt.strip().startswith("/"):
+        run_command(ss, agent, prompt)
+        st.rerun()
     limit = _limit_message(ss)
     if limit:
         notice(limit)

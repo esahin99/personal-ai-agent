@@ -89,6 +89,40 @@ different time, I can change it. I can also put the flight on your calendar.
 | Web | `web_search`, `web_fetch` (server-side, run by the Claude API) |
 | German bureaucracy | `ask_german_bureaucracy`, when [german-bureaucracy-rag](https://github.com/esahin99/german-bureaucracy-rag) is installed |
 
+## Commands
+
+Anything you type goes to the agent, except lines starting with `/`. Those are commands:
+they read your data directly, answer instantly and cost nothing, because the model isn't
+called. They work the same in the terminal chat and in the web app, where they are also
+one-click chips under the chat.
+
+| Command | What you see | Also works |
+|---|---|---|
+| `/today` | Today at a glance: today's events, tasks due today or overdue, today's reminders | |
+| `/events` | Upcoming calendar events for the next 60 days: when, what, where | `/event`, `/calendar` |
+| `/tasks` | Open tasks by due date with their id; overdue ones in red, high priority marked | `/task` |
+| `/reminders` | Reminders not sent yet, with the time they go out | `/reminder` |
+| `/notes` | Saved notes: the rules, preferences and facts the agent reads before every request | `/note`, `/memory` |
+| `/files` | Files the agent wrote (checklists, `.ics` invites, plans) and their size | `/file` |
+| `/cost` | Tokens and dollars spent in this conversation | |
+| `/reset` | Start a new conversation; tasks, events, notes and reminders are kept | `/clear` |
+| `/help` | The list of commands | `/?`, `/commands` |
+| `/quit` | Leave the chat (terminal only) | `/exit` |
+
+```
+you › /tasks
+
+  Open tasks
+  #  Task                                         Due         Priority
+  1  Prepare slides for the ML interview          Wed 23 Dec  high
+  3  Send signed rental contract to landlord      Wed 23 Dec
+  2  Book Anmeldung appointment at the Bürgeramt  Sat 26 Dec
+  4  Renew gym membership
+```
+
+A mistyped command gets a hint (`/evnts` → "Did you mean /events?"). The task ids are
+the ones you can refer to in a request, such as "move task 3 to Friday".
+
 ## How it works
 
 ```mermaid
@@ -240,6 +274,7 @@ src/personal_agent/
   notify.py       delivers due reminders to Telegram
   evaluation.py   eval harness: set up a world, run, check the resulting state
   cli.py          terminal chat, one-shot requests, eval runner
+  commands.py     slash commands (/today, /tasks, ...) shared by the CLI and the web app
   storage.py      SQLite
 app/              Streamlit web app
 eval/tasks.yaml   eval tasks

@@ -293,3 +293,60 @@ code { font-family: "JetBrains Mono", ui-monospace, monospace; }
 .footer p { margin-top: 0.9rem; font-size: 0.8rem; color: var(--faint); }
 .footer a { color: var(--muted); }
 .footer a:hover { color: var(--gold); }
+
+/* ---------- Slash commands ---------- */
+.cmd-hint { color: var(--faint); font-weight: 500; letter-spacing: 0.02em; text-transform: none; font-size: 0.74rem; }
+.st-key-commands { margin: 1.4rem 0 0.2rem; }
+.st-key-commands [data-testid="stHorizontalBlock"] {
+  flex-wrap: wrap; flex-direction: row; gap: 0.45rem;
+}
+.st-key-commands [data-testid="stColumn"] {
+  flex: 0 0 auto !important; width: auto !important; min-width: 0 !important;
+}
+.st-key-commands button {
+  min-height: 0; padding: 0.3rem 0.8rem; border-radius: 999px;
+  border: 1px solid var(--line); background: var(--panel);
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+.st-key-commands button p {
+  font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 0.78rem; color: var(--muted);
+}
+.st-key-commands button:hover { border-color: rgba(227, 180, 90, 0.5); background: var(--gold-soft); }
+.st-key-commands button:hover p { color: var(--gold); }
+.cmd-bubble { font-family: "JetBrains Mono", ui-monospace, monospace; font-size: 0.86rem !important; }
+.cmd-card {
+  margin-bottom: 0.4rem; padding: 1.05rem 1.25rem; border: 1px solid var(--line); border-radius: 16px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.045), rgba(255, 255, 255, 0.02));
+}
+.cmd-title {
+  display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.7rem;
+  color: var(--text); font-weight: 600; font-size: 0.95rem;
+}
+.cmd-count {
+  padding: 0.05rem 0.45rem; border-radius: 999px; background: var(--gold-soft);
+  color: var(--gold); font-size: 0.7rem; font-weight: 600;
+}
+.cmd-scroll { overflow-x: auto; }
+.cmd-table { width: 100%; border-collapse: collapse; font-size: 0.86rem; }
+.cmd-table th {
+  padding: 0 0.9rem 0.45rem 0; text-align: left; color: var(--faint); font-weight: 600;
+  font-size: 0.68rem; letter-spacing: 0.1em; text-transform: uppercase;
+  border-bottom: 1px solid var(--line);
+}
+.cmd-table td {
+  padding: 0.5rem 0.9rem 0.5rem 0; color: #d9dce3; vertical-align: top; line-height: 1.45;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+.cmd-table tr:last-child td { border-bottom: none; }
+.cmd-table td:first-child { color: var(--muted); white-space: nowrap; }
+.cmd-table tr.overdue td:first-child, .cmd-table tr.overdue td:nth-child(3) { color: var(--red); }
+.cmd-table tr.high td:nth-child(2)::before {
+  content: ""; display: inline-block; width: 6px; height: 6px; margin: 0 0.45rem 0.12rem 0;
+  border-radius: 50%; background: var(--gold); box-shadow: 0 0 8px var(--gold);
+}
+.cmd-table tr.today td:first-child { color: var(--gold); }
+.cmd-foot { margin-top: 0.6rem; color: var(--faint); font-size: 0.78rem; }
+.cmd-table td:nth-child(3) { white-space: nowrap; }
+.st-key-commands [data-testid="stHorizontalBlock"] { gap: 0.35rem; }
+.st-key-commands button { padding: 0.25rem 0.62rem; }
+@media (max-width: 640px) { .cmd-card { padding: 0.9rem 0.95rem; } .cmd-table { font-size: 0.82rem; } }
