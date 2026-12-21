@@ -139,9 +139,9 @@ medium and high):
 The fix was architectural, not a better prompt: put the notes in front of the model on
 every request (**notes recall**), since a personal agent's notes are small.
 
-With notes recall, all 20 tasks pass at every effort level. Without it, the same two
-tasks keep failing: `plan-week-with-rules` failed in every run without recall (the study
-block lands on the German course), and `rule-in-notes` failed in 4 of 5. The medium /
+With notes recall, all 20 tasks pass at every effort level. Across the 5 runs without
+it, the same two tasks keep failing: `rule-in-notes` in 4 of 5 and `plan-week-with-rules`
+in 3 of 5 (the study block lands on the German course). The medium /
 recall-off run was cut short by API credits after 19 tasks (18 passed). Each setting was
 run once, so treat single-task differences between effort levels as noise.
 
