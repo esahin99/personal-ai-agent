@@ -1,2 +1,3 @@
 # Used by Streamlit Community Cloud. Locally: pip install -e ".[app,dev]"
-.[app]
+# Editable, so each redeploy runs the code from the repo, not a cached copy.
+-e .[app]

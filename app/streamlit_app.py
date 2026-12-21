@@ -15,6 +15,7 @@ import datetime as dt
 import html
 import json
 import os
+import sys
 import tempfile
 import threading
 from pathlib import Path
@@ -22,6 +23,10 @@ from zoneinfo import ZoneInfo
 
 import streamlit as st
 from dotenv import load_dotenv
+
+# Import the package from this checkout, not from site-packages: Streamlit Cloud reuses
+# the installed copy when requirements.txt hasn't changed, so new modules would be missing.
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "src"))
 
 from personal_agent import commands
 from personal_agent.agent import Agent
