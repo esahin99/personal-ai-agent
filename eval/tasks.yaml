@@ -190,7 +190,8 @@ tasks:
     checks:
       # The February appointment is outside the default 14-day calendar window.
       - {type: note, contains: [[torstraße, torstrasse]]}
-      - {type: no_note, contains: [kastanienallee 12]}
+      # A note may mention the old address as history, as long as it has the new one.
+      - {type: no_note, contains: [kastanienallee 12], unless: [[torstraße, torstrasse]]}
       - {type: event, title: [dentist], location: [[torstraße, torstrasse]], count: 2}
       - {type: event, title: [coffee], location: [kastanienallee 30]}
 

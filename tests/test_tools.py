@@ -99,3 +99,15 @@ def test_non_strict_tools_reject_bad_input(registry):
     assert outcome.is_error and "colour" in outcome.content
     outcome = registry.run("update_event", {"title": "x"})
     assert outcome.is_error and "event_id" in outcome.content
+
+
+def test_recall_fits_the_budget_and_prefers_matches(registry):
+    from personal_agent.tools.notes import recall
+
+    assert recall(registry.ctx, "anything") == ""
+    for i in range(30):
+        registry.run("save_note", {"title": f"Note {i}", "body": "filler " * 20})
+    registry.run("save_note", {"title": "Dentist", "body": "Dr. Weber, Torstraße 5"})
+    text = recall(registry.ctx, "when is my dentist appointment", max_chars=600)
+    assert len(text) <= 600
+    assert text.startswith("- [note 31] Dentist")

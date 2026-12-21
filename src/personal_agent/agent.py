@@ -33,6 +33,7 @@ from .events import (
 from .pricing import Usage
 from .prompts import SYSTEM_PROMPT
 from .tools import Registry
+from .tools.notes import recall
 
 # Server-side fallbacks: if the model declines a request, the API retries it on a
 # fallback model inside the same call. Only some models accept the parameter.
@@ -84,13 +85,19 @@ class Agent:
         """Start a new user request and stream events until it finishes or pauses."""
         if self.pending:
             raise RuntimeError("Approve or decline the pending tool calls first.")
-        block = {"type": "text", "text": text}
+        blocks = [{"type": "text", "text": text}]
+        memory = recall(self.registry.ctx, text) if self.settings.recall_notes else ""
+        if memory:
+            blocks.insert(0, {"type": "text", "text": (
+                "<saved_notes>\nThe user's saved notes. Follow any rules and preferences "
+                f"in them, and keep them up to date.\n{memory}\n</saved_notes>"
+            )})
         last = self.messages[-1] if self.messages else None
         if last and last["role"] == "user":
             # The previous turn stopped right after tool results: merge, don't add a 2nd user turn.
-            last["content"].append(block)
+            last["content"].extend(blocks)
         else:
-            self.messages.append({"role": "user", "content": [block]})
+            self.messages.append({"role": "user", "content": blocks})
         self._steps = 0
         self._turn_usage = Usage()
         self._turn_start = time.perf_counter()
@@ -219,7 +226,11 @@ class Agent:
         kwargs: dict[str, Any] = {
             "model": self.settings.model,
             "max_tokens": self.settings.max_tokens,
-            "system": self.system,
+            # A fixed breakpoint after the system prompt: tools + system are the same for
+            # every conversation, so even a brand-new request reads them from the cache.
+            "system": [
+                {"type": "text", "text": self.system, "cache_control": {"type": "ephemeral"}}
+            ],
             "messages": self.messages,
             "tools": tools,
             "output_config": {"effort": self.settings.effort},

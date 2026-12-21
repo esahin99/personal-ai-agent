@@ -50,6 +50,31 @@ def update_note(
     return ctx.store.get("notes", note_id)
 
 
+def recall(ctx: ToolContext, text: str, max_chars: int = 3000) -> str:
+    """Saved notes to show the model before it acts on a request.
+
+    Searching is a tool call the model has to think of; a rule like "never on Sundays"
+    shares no words with "book dinner on the 10th", so it would never be found. A personal
+    agent's notes are small, so we put them in context: all of them when they fit,
+    otherwise the best keyword matches first, then the newest.
+    """
+    terms = set(_tokens(text))
+    notes = ctx.store.query("SELECT * FROM notes ORDER BY id DESC")
+
+    def score(note: dict) -> int:
+        words = set(_tokens(f"{note['title']} {note['body']} {note['tags']}"))
+        return len(terms & words)
+
+    lines, used = [], 0
+    for note in sorted(notes, key=score, reverse=True):
+        line = f"- [note {note['id']}] {note['title']}: {note['body']}"
+        if used + len(line) > max_chars:
+            continue
+        lines.append(line)
+        used += len(line)
+    return "\n".join(lines)
+
+
 def delete_note(ctx: ToolContext, note_id: int) -> dict:
     note = ctx.store.get("notes", note_id)
     if note is None:

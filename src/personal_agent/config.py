@@ -32,6 +32,8 @@ class Settings:
     web: bool = field(default_factory=lambda: _env("AGENT_WEB", "1") != "0")
     # Lets evals and tests pin "now" so relative dates ("next Friday") are reproducible.
     now: datetime | None = None
+    # Put saved notes (preferences, rules, facts) in front of each request.
+    recall_notes: bool = field(default_factory=lambda: _env("AGENT_RECALL", "1") != "0")
     trace_dir: Path | None = None
 
     @property

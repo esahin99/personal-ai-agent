@@ -118,4 +118,8 @@ def test_note_and_priority_checks(registry):
     ctx = registry.ctx
     assert run_check(ctx, {"type": "note", "contains": [["torstraße", "torstrasse"]]}, "")
     assert run_check(ctx, {"type": "no_note", "contains": ["kastanienallee"]}, "")
+    registry.run("save_note", {"title": "Old", "body": "moved from Kastanienallee to Torstraße"})
+    assert not run_check(ctx, {"type": "no_note", "contains": ["kastanienallee"]}, "")
+    spec = {"type": "no_note", "contains": ["kastanienallee"], "unless": [["torstraße"]]}
+    assert run_check(ctx, spec, "")
     assert run_check(ctx, {"type": "task", "title": ["tax"], "priority": "high"}, "")

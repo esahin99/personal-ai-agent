@@ -80,6 +80,9 @@ Details that matter in practice:
 - **Pinned time.** Tools read "now" from settings, so evals with "next Friday" are
   reproducible.
 - **Sandboxed files.** Paths are resolved and rejected if they leave the workspace.
+- **Notes recall.** Before each request the agent gets its saved notes (preferences,
+  rules, facts) in context, best keyword matches first within a size budget. See
+  [what the eval found](#what-the-hard-tasks-found) for why this isn't left to a search tool.
 - **Fallback on refusal.** If the model declines a request, the API retries it on a
   fallback model in the same call.
 
@@ -119,7 +122,25 @@ A task looks like this:
     - {type: no_event, title: [team sync], date: "2027-01-06"}
 ```
 
-Results by reasoning effort (`agent eval --efforts low,medium,high --update-readme`):
+### What the hard tasks found
+
+The first version gave the agent a `search_notes` tool and an instruction to check notes
+before scheduling. On the first run with the hard tasks (85% on low effort, 90% on
+medium and high):
+
+- **`rule-in-notes` failed at every effort level.** Asked to book dinner on the 10th, the
+  agent booked it, although the 10th is a Sunday and a saved note says never on Sundays.
+  At high effort it even added a task to reserve the table. The request shares no words
+  with the rule, so nothing prompted a search, and "check notes first" in the system
+  prompt was not enough.
+- **`plan-week-with-rules` failed on low effort only.** The study block was put at
+  19:00 on Wednesday, overlapping the German course from the notes.
+
+The fix was architectural, not a better prompt: put the notes in front of the model on
+every request (**notes recall**), since a personal agent's notes are small. Compare both
+with `--recall on,off`.
+
+Results (`agent eval --efforts low,medium,high --recall on,off --update-readme`):
 
 <!-- eval-results:start -->
 | Setting | Task success | Checks passed | Avg steps | Avg tool calls | Avg cost | Avg time |

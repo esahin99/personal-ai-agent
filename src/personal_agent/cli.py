@@ -149,10 +149,14 @@ def cmd_eval(args: argparse.Namespace) -> None:
         tasks = [t for t in tasks if t.get("level", "basic") == args.level]
     client = _client()
     reports = []
-    for effort in args.efforts.split(","):
+    configs = [(e, r) for r in args.recall.split(",") for e in args.efforts.split(",")]
+    for effort, recall_mode in configs:
         settings = _settings(args)
         settings.effort = effort
+        settings.recall_notes = recall_mode == "on"
         label = f"{settings.model} / {effort}"
+        if args.recall != "on":
+            label += f" / notes recall {recall_mode}"
         print(f"\n{BOLD}{label}{RESET}: {len(tasks)} tasks")
         report = run_eval(client, tasks, settings, label)
         reports.append(report)
@@ -187,6 +191,8 @@ def main(argv: list[str] | None = None) -> None:
     ev.add_argument("--only", help="comma-separated task ids")
     ev.add_argument("--level", choices=["basic", "hard"], help="run only these tasks")
     ev.add_argument("--efforts", default="medium", help="e.g. low,medium,high")
+    ev.add_argument("--recall", default="on", help="on, off or on,off: put saved notes "
+                    "in context before each request (off = the agent must search for them)")
     ev.add_argument("--update-readme", action="store_true")
     ev.set_defaults(func=cmd_eval)
 

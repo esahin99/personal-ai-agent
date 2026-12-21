@@ -204,8 +204,11 @@ def run_check(
         return len(set(dates)) == len(dates)
     if kind in ("note", "no_note"):
         notes = store.query("SELECT * FROM notes")
-        hit = any(_matches(f"{n['title']} {n['body']} {n['tags']}", check["contains"])
-                  for n in notes)
+        texts = [f"{n['title']} {n['body']} {n['tags']}" for n in notes]
+        if kind == "no_note" and "unless" in check:
+            # e.g. "moved from Kastanienallee 12 to Torstraße 5" is fine; a stale note is not
+            texts = [t for t in texts if not _matches(t, check["unless"])]
+        hit = any(_matches(t, check["contains"]) for t in texts)
         return hit if kind == "note" else not hit
     if kind == "file":
         target = ctx.workspace / check["path"]
@@ -251,6 +254,7 @@ def run_task(client: Any, task: dict[str, Any], base: Settings) -> TaskResult:
             data_dir=Path(tmp),
             timezone=base.timezone,
             web=task.get("web", False),
+            recall_notes=base.recall_notes,
             now=datetime.fromisoformat(task.get("now", "2027-01-04T09:30")),
         )
         store = Store(settings.db_path)
@@ -278,6 +282,9 @@ def run_task(client: Any, task: dict[str, Any], base: Settings) -> TaskResult:
             "tasks": [
                 {k: t[k] for k in ("title", "due", "done", "notes")}
                 for t in store.query("SELECT * FROM tasks")
+            ],
+            "notes": [
+                {k: n[k] for k in ("title", "body")} for n in store.query("SELECT * FROM notes")
             ],
             "events": [
                 {k: e[k] for k in ("title", "start", "end", "location")}
@@ -318,6 +325,8 @@ def run_eval(
                 for e in result.state["events"]:
                     where = f" @ {e['location']}" if e["location"] else ""
                     print(f"         event: {e['title']!r} {e['start']} to {e['end']}{where}")
+                for n in result.state.get("notes", []):
+                    print(f"         note: {n['title']!r}: {n['body'][:100]!r}")
             if result.error:
                 print(f"         error: {result.error}")
         if result.error.startswith(("BadRequestError", "AuthenticationError")):

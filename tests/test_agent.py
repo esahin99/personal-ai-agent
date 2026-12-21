@@ -125,3 +125,21 @@ def test_refusal_gives_a_clear_message(registry):
     client = FakeClient([response(stop_reason="refusal")])
     final = Agent(client, registry).run("something not allowed")
     assert final.stop_reason == "refusal" and final.text
+
+
+def test_saved_notes_are_recalled_before_a_request(registry):
+    registry.run("save_note", {"title": "Sundays", "body": "Never schedule anything on Sundays."})
+    client = FakeClient([response(text("The 10th is a Sunday."))])
+    Agent(client, registry).run("Book dinner on the 10th")
+    first = client.requests[0]["messages"][0]["content"]
+    assert "<saved_notes>" in first[0]["text"] and "Sundays" in first[0]["text"]
+    assert first[-1]["text"] == "Book dinner on the 10th"
+    assert client.requests[0]["system"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_recall_can_be_turned_off(registry):
+    registry.run("save_note", {"title": "Sundays", "body": "Never on Sundays."})
+    registry.ctx.settings.recall_notes = False
+    client = FakeClient([response(text("ok"))])
+    Agent(client, registry).run("hi")
+    assert client.requests[0]["messages"][0]["content"] == [{"type": "text", "text": "hi"}]
