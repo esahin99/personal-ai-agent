@@ -15,6 +15,6 @@ def build_registry(settings: Settings, store: Store | None = None) -> Registry:
     tools = (
         clock.TOOLS + tasks.TOOLS + calendar.TOOLS + reminders.TOOLS + notes.TOOLS + files.TOOLS
     )
-    if rag.available():
+    if rag.status()[0]:  # installed, with its extras and a built index
         tools += rag.TOOLS
     return Registry(tools, ToolContext(store, settings))
