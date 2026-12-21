@@ -1,2 +1,2 @@
-# Used by Streamlit Cloud. Local development: pip install -e ".[app,dev]"
--e .[app]
+# Used by Streamlit Community Cloud. Locally: pip install -e ".[app,dev]"
+.[app]

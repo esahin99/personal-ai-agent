@@ -21,6 +21,12 @@ MAX_ROWS = 20
 EVENT_DAYS = 60
 
 
+def _local(ctx: ToolContext, value: str) -> datetime:
+    """Stored times may lack an offset (imported or seeded data): read them as local time."""
+    dt = datetime.fromisoformat(value)
+    return dt if dt.tzinfo else dt.replace(tzinfo=ctx.tz)
+
+
 def _more(total: int, shown: int, tool: str) -> list[str]:
     return [f"  (+{total - shown} more, use {tool})"] if total > shown else []
 
@@ -32,9 +38,7 @@ def current_state(ctx: ToolContext) -> str:
     horizon = now + timedelta(days=EVENT_DAYS)
     events = []
     for e in ctx.store.query("SELECT * FROM events ORDER BY start"):
-        start = datetime.fromisoformat(e["start"])
-        start = start if start.tzinfo else start.replace(tzinfo=ctx.tz)
-        end = datetime.fromisoformat(e["end"])
+        start, end = _local(ctx, e["start"]), _local(ctx, e["end"])
         if end >= now and start <= horizon:
             where = f" @ {e['location']}" if e["location"] else ""
             events.append(

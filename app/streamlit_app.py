@@ -1,21 +1,30 @@
 """Web app: chat with the agent, watch each tool call, approve risky actions.
 
 Run locally:  streamlit run app/streamlit_app.py
-Set AGENT_DEMO=1 to give every visitor a fresh, temporary data folder with sample data.
+
+Public demo (AGENT_DEMO=1, see docs/DEPLOY.md): every visitor gets a fresh, temporary copy
+of sample data; no web search, no Telegram; spending is capped by these settings:
+  MAX_REQUESTS_PER_SESSION  requests one visitor may send (default 5)
+  MAX_REQUESTS_PER_DAY      requests across all visitors per day (default 60)
+  MAX_USD_PER_DAY           API spend across all visitors per day (default 1.00)
 """
 
 from __future__ import annotations
 
+import datetime as dt
 import json
 import os
 import tempfile
+import threading
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 import streamlit as st
 from dotenv import load_dotenv
 
 from personal_agent.agent import Agent
 from personal_agent.config import Settings
+from personal_agent.demo import demo_world
 from personal_agent.evaluation import setup_world
 from personal_agent.events import (
     ApprovalRequired,
@@ -31,26 +40,53 @@ from personal_agent.tools import build_registry
 load_dotenv()
 st.set_page_config(page_title="Personal Agent", page_icon="🗂️", layout="wide")
 
-DEMO = os.environ.get("AGENT_DEMO") == "1"
-MAX_REQUESTS = int(os.environ.get("AGENT_MAX_REQUESTS", "8" if DEMO else "1000"))
-EXAMPLES = [
-    "I'm moving to Berlin on 1 February. Plan the paperwork as tasks with due dates.",
-    "What's on my calendar this week? Write a short plan into week-plan.md.",
-    "Book a 30-minute call with Anna on Friday at 2:30pm.",
-    "Remember that I prefer meetings after 10am.",
-]
-DEMO_WORLD = {
-    "tasks": [{"title": "Prepare slides for the ML interview", "due": None}],
-    "events": [],
-    "notes": [{"title": "German course", "body": "Mondays and Wednesdays 18:00-19:30"}],
-}
-
-
-def _api_key() -> str | None:
+def _secret(name: str, default: str = "") -> str:
     try:
-        return st.secrets.get("ANTHROPIC_API_KEY")  # Streamlit Cloud
+        value = st.secrets.get(name)  # Streamlit Cloud
     except Exception:  # noqa: BLE001 - no secrets file locally
-        return os.environ.get("ANTHROPIC_API_KEY")
+        value = None
+    return str(value) if value is not None else os.environ.get(name, default)
+
+
+DEMO = _secret("AGENT_DEMO") == "1"
+PER_SESSION = int(_secret("MAX_REQUESTS_PER_SESSION", "5" if DEMO else "0"))
+PER_DAY = int(_secret("MAX_REQUESTS_PER_DAY", "60" if DEMO else "0"))
+USD_PER_DAY = float(_secret("MAX_USD_PER_DAY", "1.00" if DEMO else "0"))
+REPO = "https://github.com/esahin99/personal-ai-agent"
+EXAMPLES = [
+    "Book dinner with Ali on Sunday at 7pm.",
+    "Find a free hour tomorrow after 10am for a call with my landlord.",
+    "Remind me the day before my interview to print my CV.",
+    "What's on this week? Write a short plan into week-plan.md.",
+]
+
+
+@st.cache_resource
+def _daily() -> dict:
+    """Shared by all visitors of this app instance: {date: {"requests": n, "usd": x}}."""
+    return {"lock": threading.RLock()}
+
+
+def _today_usage() -> dict:
+    daily = _daily()
+    with daily["lock"]:
+        return daily.setdefault(dt.date.today().isoformat(), {"requests": 0, "usd": 0.0})
+
+
+def _limit_message(ss) -> str | None:
+    usage = _today_usage()
+    if PER_SESSION and ss.requests >= PER_SESSION:
+        return (f"That's the {PER_SESSION} requests this demo allows per visitor. Thanks for "
+                f"trying it! The code is on [GitHub]({REPO}) if you want to run it yourself.")
+    if (PER_DAY and usage["requests"] >= PER_DAY) or (USD_PER_DAY and usage["usd"] >= USD_PER_DAY):
+        return "The demo has reached today's limit. Please come back tomorrow."
+    return None
+
+
+def _record_cost(usd: float) -> None:
+    daily = _daily()
+    with daily["lock"]:
+        _today_usage()["usd"] += usd
 
 
 def _new_agent() -> Agent:
@@ -58,11 +94,17 @@ def _new_agent() -> Agent:
 
     settings = Settings()
     if DEMO:
+        # A private, throwaway world per visitor; cheap and safe settings.
         settings.data_dir = Path(tempfile.mkdtemp(prefix="agent-demo-"))
+        settings.web = False
+        settings.effort = _secret("AGENT_EFFORT", "low")
+        settings.max_steps = 8
+        settings.approval = "risky"
+        settings.telegram_token = settings.telegram_chat_id = ""
     registry = build_registry(settings)
     if DEMO:
-        setup_world(registry.ctx, DEMO_WORLD)
-    return Agent(anthropic.Anthropic(api_key=_api_key()), registry, settings)
+        setup_world(registry.ctx, demo_world(dt.datetime.now(ZoneInfo(settings.timezone))))
+    return Agent(anthropic.Anthropic(api_key=_secret("ANTHROPIC_API_KEY")), registry, settings)
 
 
 def _state():
@@ -106,6 +148,7 @@ def _consume(events, turn: dict) -> None:
                 status.update(label="Waiting for your approval", state="running")
                 return
             elif isinstance(event, Final):
+                _record_cost(event.cost)
                 turn["text"] = event.text
                 turn["meta"] = (
                     f"{event.steps} steps · {event.seconds:.0f}s · ${event.cost:.3f}"
@@ -133,6 +176,16 @@ def _sidebar(agent: Agent) -> None:
             st.markdown(f"- **{e['start'][5:16].replace('T', ' ')}** {e['title']}")
         if not events:
             st.caption("No events")
+        reminders = store.query(
+            "SELECT * FROM reminders WHERE sent_at IS NULL AND cancelled = 0 ORDER BY remind_at"
+        )
+        if reminders:
+            st.subheader("Reminders")
+            for r in reminders:
+                st.markdown(f"- **{r['remind_at'][5:16].replace('T', ' ')}** {r['message']}")
+            if DEMO:
+                st.caption("In the demo nothing is sent. Run it yourself and reminders "
+                           "arrive on Telegram.")
         st.subheader("Notes")
         for n in store.query("SELECT * FROM notes ORDER BY id DESC LIMIT 10"):
             st.markdown(f"- **{n['title']}**: {_short(n['body'], 80)}")
@@ -150,7 +203,7 @@ def _sidebar(agent: Agent) -> None:
 
 
 def main() -> None:
-    if not _api_key():
+    if not _secret("ANTHROPIC_API_KEY"):
         st.error("Set ANTHROPIC_API_KEY (in .env, or in the app's secrets on Streamlit Cloud).")
         st.stop()
     ss = _state()
@@ -159,7 +212,15 @@ def main() -> None:
 
     st.title("Personal Agent")
     st.caption("An assistant that plans and carries out multi-step tasks with tools: "
-               "your to-do list, calendar, notes, files and the web.")
+               "your to-do list, calendar, reminders, notes, files and the web. "
+               f"[Code on GitHub]({REPO})")
+    if DEMO:
+        st.info(
+            "This is a demo with made-up data (on the left) that only you see, and it resets "
+            "when you leave. Try one of the examples, or ask in your own words. Anything "
+            "that deletes data waits for your approval. Web search is off in the demo.",
+            icon="👋",
+        )
 
     for turn in ss.history:
         with st.chat_message(turn["role"]):
@@ -201,10 +262,13 @@ def main() -> None:
     prompt = prompt or ss.pop("queued", None)
     if not prompt:
         return
-    if ss.requests >= MAX_REQUESTS:
-        st.info("This demo session has reached its request limit. Thanks for trying it!")
+    limit = _limit_message(ss)
+    if limit:
+        st.info(limit)
         return
     ss.requests += 1
+    with _daily()["lock"]:
+        _today_usage()["requests"] += 1
     ss.history.append({"role": "user", "text": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)

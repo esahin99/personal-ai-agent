@@ -166,3 +166,13 @@ def test_final_reports_time_per_step(registry):
     client = FakeClient([response(tool_use("list_tasks", {})), response(text("done"))])
     final = Agent(client, registry).run("x")
     assert len(final.step_seconds) == 2
+
+
+def test_current_state_handles_times_without_offset(registry):
+    from personal_agent.context import current_state
+    from personal_agent.demo import demo_world
+    from personal_agent.evaluation import setup_world
+
+    setup_world(registry.ctx, demo_world(registry.ctx.now()))
+    state = current_state(registry.ctx)
+    assert "Interview with the ML team" in state and "Prepare slides" in state

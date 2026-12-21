@@ -7,6 +7,8 @@
 A personal assistant that plans and carries out **multi-step tasks** with tools: your
 to-do list, calendar, notes, a folder of files, and the web.
 
+**Live demo:** _coming soon_ (sample data, nothing to install) · [deploy your own](docs/DEPLOY.md)
+
 ## Examples
 
 Real sessions from the terminal chat (`agent`). Arrows are the agent's tool calls and their
