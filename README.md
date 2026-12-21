@@ -7,17 +7,55 @@
 A personal assistant that plans and carries out **multi-step tasks** with tools: your
 to-do list, calendar, notes, a folder of files, and the web.
 
-> *"I'm moving to Berlin on 1 February. Plan the paperwork."* → the agent checks today's
-> date, creates tasks for the Anmeldung (due within 14 days), the bank account and the tax
-> ID, and tells you what it scheduled.
+## Examples
+
+Real sessions from the terminal chat (`agent`). Arrows are the agent's tool calls and their
+results, shortened by the CLI. More in [docs/EXAMPLES.md](docs/EXAMPLES.md).
+
+**Learning a rule and acting on it in one request:**
 
 ```
-you › Move my team sync to Thursday, same time, and tell me if that clashes with anything.
+you › Remember I never have meetings on Sundays, then book dinner with Ali this Sunday at 7pm
 → get_current_datetime()
-→ list_events(start=2027-01-04T00:00, end=2027-01-10T23:59)
-→ update_event(event_id=3, start=2027-01-07T10:00)
-Moved the team sync to Thursday 7 January, 10:00–10:30. Nothing else is on your
-calendar then.
+  ← {"datetime": "2026-12-21T14:24+01:00", "weekday": "Monday", "timezone": "Europe/Berlin"}
+→ search_notes(query=Sunday meetings)
+  ← {"count": 0, "notes": []}
+→ save_note(title=No meetings on Sundays, body=User never has meetings on Sundays. Don…, tags=["preference", "scheduling", "rule"])
+  ← {"id": 1, "title": "No meetings on Sundays", "body": "User never has meetings on Sundays. Don't schedule work meetings …
+This Sunday is December 27, 2026.
+→ list_events(start=2026-12-27T00:00, end=2026-12-27T23:59)
+  ← {"from": "2026-12-27T00:00+01:00", "to": "2026-12-27T23:59+01:00", "count": 0, "events": []}
+→ add_event(title=Dinner with Ali, start=2026-12-27T19:00, duration_minutes=120)
+  ← {"event": {"id": 1, "title": "Dinner with Ali", "start": "2026-12-27T19:00+01:00", "end": "2026-12-27T21:00+01:00", "lo…
+I saved your rule and booked the dinner.
+
+- Note saved: "No meetings on Sundays." I'm treating social plans like dinner with a friend
+  as fine on Sundays, and I wrote that into the note. Tell me if you want Sundays kept
+  completely free instead.
+- Booked: Dinner with Ali on Sunday, December 27, 2026, from 7:00 to 9:00 pm (Berlin time).
+  Nothing else is on your calendar that day. I set it for 2 hours and left the place blank,
+  so tell me where you're going if you'd like it added.
+[4 steps · 12s · 31,727 in / 781 out tokens · $0.077]
+
+you › We will be going to Kebab Haus Berlin at Miesenbacher Str. 12
+→ update_event(event_id=1, location=Kebab Haus Berlin, Miesenbacher Str. 12)
+  ← {"event": {"id": 1, "title": "Dinner with Ali", "start": "2026-12-27T19:00+01:00", "end": "2026-12-27T21:00+01:00", "lo…
+I added the place to the booking. It's now Dinner with Ali at Kebab Haus Berlin,
+Miesenbacher Str. 12, on Sunday, December 27, 2026, from 7:00 to 9:00 pm.
+[2 steps · 4s · 22,527 in / 170 out tokens · $0.011]
+```
+
+**A reminder that arrives on Telegram** ([setup](docs/REMINDERS.md)):
+
+```
+you › Reminder the day before of my Zurich flight. The flight is on January 12 2027, at 12 PM
+→ set_reminder(message=Tomorrow (Tuesday, January 12) at 12:00…, remind_at=2027-01-11T09:00)
+  ← {"reminder": {"id": 1, "message": "Tomorrow (Tuesday, January 12) at 12:00: flight to Zurich. Check in online today and…
+I've set a reminder for Monday, January 11, 2027 at 9:00 AM. It says: "Tomorrow (Tuesday,
+January 12) at 12:00: flight to Zurich. Check in online today and pack."
+
+You didn't give a time for the reminder, so I picked 9:00 AM. If you'd like it at a
+different time, I can change it. I can also put the flight on your calendar.
 ```
 
 ## What it does
