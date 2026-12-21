@@ -48,6 +48,15 @@ class TaskResult:
 class Report:
     label: str
     results: list[TaskResult] = field(default_factory=list)
+    # Set when the run stopped early (e.g. out of API credits): `planned` tasks were due.
+    planned: int = 0
+    aborted: bool = False
+
+    @property
+    def display_label(self) -> str:
+        if self.aborted:
+            return f"{self.label} (stopped early: {len(self.results)} of {self.planned} tasks)"
+        return self.label
 
     @property
     def summary(self) -> dict[str, Any]:
@@ -309,7 +318,7 @@ def run_task(client: Any, task: dict[str, Any], base: Settings) -> TaskResult:
 def run_eval(
     client: Any, tasks: list[dict[str, Any]], settings: Settings, label: str, verbose: bool = True
 ) -> Report:
-    report = Report(label)
+    report = Report(label, planned=len(tasks))
     for task in tasks:
         result = run_task(client, task, settings)
         report.results.append(result)
@@ -330,9 +339,12 @@ def run_eval(
             if result.error:
                 print(f"         error: {result.error}")
         if result.error.startswith(("BadRequestError", "AuthenticationError")):
-            # The request itself is wrong; every other task would fail the same way.
+            # The request itself was rejected (bad request, no credits): every other task
+            # would fail the same way. Keep what finished; drop the task that never ran.
             print("  Stopping: the API rejected the request. Fix the error above first.")
-            raise SystemExit(1)
+            report.results.pop()
+            report.aborted = True
+            break
     return report
 
 
@@ -340,10 +352,52 @@ def save_report(report: Report, out_dir: Path) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
     slug = re.sub(r"[^A-Za-z0-9.-]+", "-", report.label).strip("-")
+    if report.aborted:
+        slug += "-incomplete"
     path = out_dir / f"run-{slug}-{stamp}.json"
-    data = {"summary": report.summary, "results": [r.__dict__ for r in report.results]}
+    data = {
+        "summary": report.summary,
+        "planned": report.planned,
+        "aborted": report.aborted,
+        "results": [r.__dict__ for r in report.results],
+    }
     path.write_text(json.dumps(data, indent=2, ensure_ascii=False), encoding="utf-8")
     return path
+
+
+def load_report(path: Path) -> Report:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    results = []
+    for r in data["results"]:
+        r = dict(r)
+        r["checks"] = [tuple(c) for c in r.get("checks", [])]
+        results.append(TaskResult(**r))
+    return Report(
+        data["summary"]["label"], results,
+        planned=data.get("planned", len(results)), aborted=data.get("aborted", False),
+    )
+
+
+EFFORT_ORDER = ["low", "medium", "high", "xhigh", "max"]
+
+
+def latest_reports(results_dir: Path, match: str = "") -> list[Report]:
+    """The newest saved run for each setting, ordered by recall (on first), then effort."""
+    latest: dict[str, tuple[float, Report]] = {}
+    for path in results_dir.glob("run-*.json"):
+        report = load_report(path)
+        if match and match not in report.label:
+            continue
+        mtime = path.stat().st_mtime
+        if report.label not in latest or mtime > latest[report.label][0]:
+            latest[report.label] = (mtime, report)
+
+    def order(report: Report) -> tuple[int, int, str]:
+        parts = [p.strip() for p in report.label.split("/")]
+        effort = next((EFFORT_ORDER.index(p) for p in parts if p in EFFORT_ORDER), 99)
+        return ("recall off" in report.label, effort, report.label)
+
+    return sorted((r for _, r in latest.values()), key=order)
 
 
 START, END = "<!-- eval-results:start -->", "<!-- eval-results:end -->"
@@ -362,7 +416,7 @@ def results_table(reports: list[Report]) -> str:
             for lv in ("basic", "hard")
         ]
         rows.append(
-            f"| {s['label']} | {levels[0]} | {levels[1]} | {s['check_pass_rate']:.0%} "
+            f"| {r.display_label} | {levels[0]} | {levels[1]} | {s['check_pass_rate']:.0%} "
             f"| {s['avg_steps']:.1f} | {s['avg_tool_calls']:.1f} "
             f"| ${s['avg_cost_usd']:.3f} | {s['avg_seconds']:.0f}s |"
         )
@@ -375,8 +429,8 @@ def write_readme_table(readme: Path, reports: list[Report]) -> bool:
         return False
     before, rest = text.split(START, 1)
     _, after = rest.split(END, 1)
-    n = reports[0].summary["tasks"] if reports else 0
-    note = f"\n_{n} tasks, run on {datetime.now():%Y-%m-%d}._\n"
+    n = max((r.planned or r.summary["tasks"] for r in reports), default=0)
+    note = f"\n_{n} tasks per setting, one run each, {datetime.now():%Y-%m-%d}._\n"
     readme.write_text(
         f"{before}{START}\n{results_table(reports)}\n{note}{END}{after}", encoding="utf-8"
     )

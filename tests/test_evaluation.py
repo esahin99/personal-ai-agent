@@ -123,3 +123,39 @@ def test_note_and_priority_checks(registry):
     spec = {"type": "no_note", "contains": ["kastanienallee"], "unless": [["torstraße"]]}
     assert run_check(ctx, spec, "")
     assert run_check(ctx, {"type": "task", "title": ["tax"], "priority": "high"}, "")
+
+
+def test_aborted_run_is_saved_and_reported(tmp_path):
+    from types import SimpleNamespace
+
+    from personal_agent.evaluation import latest_reports, results_table, run_eval
+
+    class NoCredits(Exception):
+        pass
+
+    NoCredits.__name__ = "BadRequestError"
+    tasks = load_tasks(TASKS, ["simple-reminder", "schedule-event"])
+    ok = [response(tool_use("add_task", {"title": "Renew gym", "due": "2027-01-08"})),
+          response(text("Done."))]
+    client = FakeClient(ok)
+
+    def create(**kwargs):
+        if client.responses:
+            return client.responses.pop(0)
+        raise NoCredits("400 Your credit balance is too low")
+
+    client.beta = SimpleNamespace(messages=SimpleNamespace(create=create))
+    report = run_eval(client, tasks, Settings(), "opus / medium / notes recall off",
+                      verbose=False)
+    assert report.aborted and len(report.results) == 1 and report.planned == 2
+
+    save_report(report, tmp_path)
+    full = Report("opus / low / notes recall on", report.results, planned=1)
+    save_report(full, tmp_path)
+    loaded = latest_reports(tmp_path)
+    assert [r.label for r in loaded] == [
+        "opus / low / notes recall on", "opus / medium / notes recall off"
+    ]
+    table = results_table(loaded)
+    assert "stopped early: 1 of 2 tasks" in table
+    assert latest_reports(tmp_path, match="recall on")[0].label.endswith("recall on")

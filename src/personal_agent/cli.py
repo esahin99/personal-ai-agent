@@ -163,6 +163,23 @@ def cmd_eval(args: argparse.Namespace) -> None:
         path = save_report(report, root / "eval" / "results")
         s = report.summary
         print(f"  success {s['task_success']:.0%}, avg ${s['avg_cost_usd']:.3f}, saved {path.name}")
+        if report.aborted:
+            print("Run stopped early. Its results are saved; `agent eval-report` builds the "
+                  "README table from saved runs without calling the API.")
+            return
+    if args.update_readme and write_readme_table(root / "README.md", reports):
+        print("README results table updated.")
+
+
+def cmd_eval_report(args: argparse.Namespace) -> None:
+    from .evaluation import latest_reports, results_table, write_readme_table
+
+    root = Path(args.results).resolve().parent.parent
+    reports = latest_reports(Path(args.results), args.match)
+    if not reports:
+        print("No saved runs found.")
+        return
+    print(results_table(reports))
     if args.update_readme and write_readme_table(root / "README.md", reports):
         print("README results table updated.")
 
@@ -195,6 +212,14 @@ def main(argv: list[str] | None = None) -> None:
                     "in context before each request (off = the agent must search for them)")
     ev.add_argument("--update-readme", action="store_true")
     ev.set_defaults(func=cmd_eval)
+
+    rep = sub.add_parser(
+        "eval-report", help="build the results table from saved runs (no API calls)"
+    )
+    rep.add_argument("--results", default="eval/results")
+    rep.add_argument("--match", default="", help="only settings whose label contains this")
+    rep.add_argument("--update-readme", action="store_true")
+    rep.set_defaults(func=cmd_eval_report)
 
     args = parser.parse_args(argv)
     if not getattr(args, "func", None):
