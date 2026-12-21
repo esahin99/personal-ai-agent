@@ -12,6 +12,7 @@ of sample data; no web search, no Telegram; spending is capped by these settings
 from __future__ import annotations
 
 import datetime as dt
+import html
 import json
 import os
 import tempfile
@@ -38,7 +39,11 @@ from personal_agent.events import (
 from personal_agent.tools import build_registry
 
 load_dotenv()
-st.set_page_config(page_title="Personal Agent", page_icon="🗂️", layout="wide")
+st.set_page_config(
+    page_title="Personal Agent", page_icon="✦", layout="wide", initial_sidebar_state="collapsed"
+)
+st.html(f"<style>{(Path(__file__).parent / 'style.css').read_text(encoding='utf-8')}</style>")
+
 
 def _secret(name: str, default: str = "") -> str:
     try:
@@ -54,11 +59,22 @@ PER_DAY = int(_secret("MAX_REQUESTS_PER_DAY", "60" if DEMO else "0"))
 USD_PER_DAY = float(_secret("MAX_USD_PER_DAY", "1.00" if DEMO else "0"))
 REPO = "https://github.com/esahin99/personal-ai-agent"
 EXAMPLES = [
-    "Book dinner with Ali on Sunday at 7pm.",
-    "Find a free hour tomorrow after 10am for a call with my landlord.",
-    "Remind me the day before my interview to print my CV.",
-    "What's on this week? Write a short plan into week-plan.md.",
+    ("Rules from memory", "Book dinner with Ali on Sunday at 7pm."),
+    ("Scheduling", "Find a free hour tomorrow after 10am for a call with my landlord."),
+    ("Reminders", "Remind me the day before my interview to print my CV."),
+    ("Planning", "What's on this week? Write a short plan into week-plan.md."),
 ]
+TOOL_ICONS = {
+    "task": "☑",
+    "event": "◷",
+    "calendar": "◷",
+    "note": "✎",
+    "reminder": "⏰",
+    "file": "▤",
+    "datetime": "◔",
+    "web": "◍",
+    "bureaucracy": "§",
+}
 
 
 @st.cache_resource
@@ -76,8 +92,11 @@ def _today_usage() -> dict:
 def _limit_message(ss) -> str | None:
     usage = _today_usage()
     if PER_SESSION and ss.requests >= PER_SESSION:
-        return (f"That's the {PER_SESSION} requests this demo allows per visitor. Thanks for "
-                f"trying it! The code is on [GitHub]({REPO}) if you want to run it yourself.")
+        return (
+            f"That's the {PER_SESSION} requests this demo allows per visitor. Thanks for "
+            f'trying it! The code is on <a href="{REPO}" target="_blank">GitHub</a> if you '
+            "want to run it yourself."
+        )
     if (PER_DAY and usage["requests"] >= PER_DAY) or (USD_PER_DAY and usage["usd"] >= USD_PER_DAY):
         return "The demo has reached today's limit. Please come back tomorrow."
     return None
@@ -111,7 +130,8 @@ def _state():
     ss = st.session_state
     if "agent" not in ss:
         ss.agent = _new_agent()
-        ss.history = []  # {"role", "text", "steps": [str], "meta": str}
+        ss.history = []  # {"role", "text", "steps": [dict], "meta": [str]}
+        ss.seen = _snapshot(ss.agent)  # ids that existed before the last request
         ss.requests = 0
     return ss
 
@@ -122,84 +142,288 @@ def _short(value: object, limit: int = 160) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def _consume(events, turn: dict) -> None:
-    """Render events live into a status box and record them on the turn."""
+def esc(value: object) -> str:
+    return html.escape(str(value), quote=True)
+
+
+def _icon(name: str) -> str:
+    return next((icon for key, icon in TOOL_ICONS.items() if key in name), "◆")
+
+
+# ---------- Agent run: record steps as data, render them as a timeline ----------
+
+
+def _consume(events, turn: dict, live) -> None:
+    """Run the agent, updating the live timeline after every event."""
     narration = ""  # text the model writes before a tool call ("Let me check…")
-    with st.status("Working…", expanded=True) as status:
-        for event in events:
-            line = None
-            if isinstance(event, ToolCall | ServerToolCall) and narration:
-                st.markdown(f"💬 {_short(narration, 200)}")
-                turn["steps"].append(f"💬 {_short(narration, 200)}")
-                narration = ""
-            if isinstance(event, ToolCall):
-                args = ", ".join(f"{k}={_short(v, 40)}" for k, v in event.input.items())
-                line = f"🔧 `{event.name}`({args})"
-            elif isinstance(event, ToolResult):
-                icon = "🚫" if event.declined else ("⚠️" if event.is_error else "↳")
-                line = f"{icon} {_short(event.content)}"
-            elif isinstance(event, ServerToolCall):
-                line = f"🌐 `{event.name}` {_short(event.input, 80)}"
-            elif isinstance(event, ServerToolResult):
-                line = f"↳ {_short(event.summary)}"
-            elif isinstance(event, AssistantText):
-                narration += event.text
-            elif isinstance(event, ApprovalRequired):
-                status.update(label="Waiting for your approval", state="running")
-                return
-            elif isinstance(event, Final):
-                _record_cost(event.cost)
-                turn["text"] = event.text
-                turn["meta"] = (
-                    f"{event.steps} steps · {event.seconds:.0f}s · ${event.cost:.3f}"
+    steps = turn["steps"]
+    for event in events:
+        if isinstance(event, ToolCall | ServerToolCall) and narration.strip():
+            steps.append({"kind": "thought", "text": _short(narration, 240)})
+            narration = ""
+        if isinstance(event, ToolCall):
+            args = ", ".join(f"{k}={_short(v, 40)}" for k, v in event.input.items())
+            steps.append(
+                {
+                    "kind": "tool",
+                    "id": event.id,
+                    "name": event.name,
+                    "args": args,
+                    "result": "",
+                    "status": "running",
+                }
+            )
+        elif isinstance(event, ServerToolCall):
+            steps.append(
+                {
+                    "kind": "tool",
+                    "id": "",
+                    "name": event.name,
+                    "args": _short(event.input, 80),
+                    "result": "",
+                    "status": "running",
+                }
+            )
+        elif isinstance(event, ToolResult | ServerToolResult):
+            step = next(
+                (
+                    s
+                    for s in reversed(steps)
+                    if s.get("status") == "running"
+                    and (not isinstance(event, ToolResult) or s["id"] == event.id)
+                ),
+                None,
+            )
+            if step:
+                content = event.content if isinstance(event, ToolResult) else event.summary
+                step["result"] = _short(content, 150)
+                step["status"] = (
+                    "declined"
+                    if getattr(event, "declined", False)
+                    else "error"
+                    if event.is_error
+                    else "ok"
                 )
-                status.update(label=f"Done in {event.steps} steps", state="complete",
-                              expanded=False)
-            if line:
-                st.markdown(line)
-                turn["steps"].append(line)
+        elif isinstance(event, AssistantText):
+            narration += event.text
+        elif isinstance(event, ApprovalRequired):
+            for s in steps:
+                if s.get("status") == "running" and any(c.id == s["id"] for c in event.calls):
+                    s["status"] = "waiting"
+            live.html(timeline_html(steps, open_=True))
+            return
+        elif isinstance(event, Final):
+            _record_cost(event.cost)
+            turn["text"] = event.text
+            turn["meta"] = [f"{event.steps} steps", f"{event.seconds:.0f} s", f"${event.cost:.3f}"]
+        live.html(timeline_html(steps, open_=True, working=not turn["text"]))
 
 
-def _sidebar(agent: Agent) -> None:
+def timeline_html(
+    steps: list[dict], open_: bool = False, working: bool = False, meta: list[str] | None = None
+) -> str:
+    rows = []
+    for s in steps:
+        if s["kind"] == "thought":
+            rows.append(
+                f'<div class="tl-row tl-thought"><div class="tl-dot">…</div>'
+                f'<div class="tl-body">{esc(s["text"])}</div></div>'
+            )
+            continue
+        status = s["status"]
+        label = {
+            "ok": "",
+            "error": "error",
+            "declined": "declined",
+            "waiting": "needs approval",
+            "running": "running",
+        }[status]
+        badge = f'<span class="tl-badge tl-{status}">{label}</span>' if label else ""
+        result = f'<div class="tl-result">{esc(s["result"])}</div>' if s["result"] else ""
+        rows.append(
+            f'<div class="tl-row tl-{status}"><div class="tl-dot">{_icon(s["name"])}</div>'
+            f'<div class="tl-body"><div class="tl-call"><code>{esc(s["name"])}</code>'
+            f'<span class="tl-args">{esc(s["args"])}</span>{badge}</div>{result}</div></div>'
+        )
+    if working:
+        rows.append(
+            '<div class="tl-row tl-working"><div class="tl-dot"><span class="pulse">'
+            '</span></div><div class="tl-body">Working…</div></div>'
+        )
+    tools = sum(1 for s in steps if s["kind"] == "tool")
+    summary = f"{tools} tool call{'' if tools == 1 else 's'}"
+    if meta:
+        summary += "".join(f'<span class="pill">{esc(m)}</span>' for m in meta)
+    return (
+        f'<details class="timeline"{" open" if open_ else ""}><summary>{summary}</summary>'
+        f'<div class="tl">{"".join(rows)}</div></details>'
+    )
+
+
+# ---------- The "your week" panel ----------
+
+
+def _snapshot(agent: Agent) -> dict[str, set[int]]:
     store = agent.registry.ctx.store
-    with st.sidebar:
-        st.subheader("Tasks")
-        tasks = store.query("SELECT * FROM tasks WHERE done = 0 ORDER BY due IS NULL, due")
-        for t in tasks or []:
-            st.markdown(f"- {t['title']}" + (f"  \n  <small>due {t['due']}</small>"
-                                             if t["due"] else ""), unsafe_allow_html=False)
-        if not tasks:
-            st.caption("No open tasks")
-        st.subheader("Calendar")
-        events = store.query("SELECT * FROM events ORDER BY start")
-        for e in events:
-            st.markdown(f"- **{e['start'][5:16].replace('T', ' ')}** {e['title']}")
-        if not events:
-            st.caption("No events")
-        reminders = store.query(
+    return {
+        t: {r["id"] for r in store.query(f"SELECT id FROM {t}")}
+        for t in ("tasks", "events", "notes", "reminders")
+    }
+
+
+def _local(agent: Agent, value: str) -> dt.datetime:
+    tz = ZoneInfo(agent.settings.timezone)
+    d = dt.datetime.fromisoformat(value)
+    return (d if d.tzinfo else d.replace(tzinfo=tz)).astimezone(tz)
+
+
+def world_html(agent: Agent, seen: dict[str, set[int]]) -> str:
+    store = agent.registry.ctx.store
+    now = dt.datetime.now(ZoneInfo(agent.settings.timezone))
+
+    def new(table: str, row: dict) -> str:
+        return ' <span class="new">new</span>' if row["id"] not in seen.get(table, set()) else ""
+
+    # Calendar, grouped by day
+    days: dict[str, list[str]] = {}
+    for e in store.query("SELECT * FROM events ORDER BY start"):
+        start, end = _local(agent, e["start"]), _local(agent, e["end"])
+        if end < now:
+            continue
+        where = f'<span class="muted"> · {esc(e["location"])}</span>' if e["location"] else ""
+        days.setdefault(start.strftime("%a %d %b"), []).append(
+            f'<div class="ev"><span class="ev-time">{start:%H:%M}</span>'
+            f'<span class="ev-title">{esc(e["title"])}{where}{new("events", e)}</span></div>'
+        )
+    cal = "".join(f'<div class="day">{esc(d)}</div>{"".join(rows)}' for d, rows in days.items())
+
+    tasks_rows = []
+    for t in store.query("SELECT * FROM tasks ORDER BY done, due IS NULL, due, id"):
+        due = ""
+        if t["due"]:
+            overdue = not t["done"] and t["due"] < now.date().isoformat()
+            due = (
+                f'<span class="chip{" chip-red" if overdue else ""}">'
+                f"{dt.date.fromisoformat(t['due']):%d %b}</span>"
+            )
+        prio = '<span class="prio" title="high priority"></span>' if t["priority"] == "high" else ""
+        tasks_rows.append(
+            f'<div class="task{" done" if t["done"] else ""}"><span class="box"></span>'
+            f'<span class="task-title">{prio}{esc(t["title"])}{new("tasks", t)}</span>{due}</div>'
+        )
+
+    rem_rows = [
+        f'<div class="rem"><span class="chip chip-gold">'
+        f"{_local(agent, r['remind_at']):%d %b %H:%M}</span>"
+        f"<span>{esc(r['message'])}{new('reminders', r)}</span></div>"
+        for r in store.query(
             "SELECT * FROM reminders WHERE sent_at IS NULL AND cancelled = 0 ORDER BY remind_at"
         )
-        if reminders:
-            st.subheader("Reminders")
-            for r in reminders:
-                st.markdown(f"- **{r['remind_at'][5:16].replace('T', ' ')}** {r['message']}")
-            if DEMO:
-                st.caption("In the demo nothing is sent. Run it yourself and reminders "
-                           "arrive on Telegram.")
-        st.subheader("Notes")
-        for n in store.query("SELECT * FROM notes ORDER BY id DESC LIMIT 10"):
-            st.markdown(f"- **{n['title']}**: {_short(n['body'], 80)}")
-        files = sorted(p for p in agent.registry.ctx.workspace.rglob("*") if p.is_file())
-        if files:
-            st.subheader("Files")
-            for p in files:
-                st.download_button(p.name, p.read_bytes(), file_name=p.name, key=str(p))
-        st.divider()
-        st.caption(f"Session cost so far: ${agent.usage.cost(agent.settings.model):.3f}")
-        if st.button("New conversation"):
-            for key in ("agent", "history", "requests", "pending_turn"):
-                st.session_state.pop(key, None)
-            st.rerun()
+    ]
+    note_rows = [
+        f'<div class="note"><b>{esc(n["title"])}</b>{new("notes", n)}'
+        f"<span>{esc(_short(n['body'], 110))}</span></div>"
+        for n in store.query("SELECT * FROM notes ORDER BY id DESC LIMIT 8")
+    ]
+
+    def card(title: str, body: str, empty: str, extra: str = "") -> str:
+        return (
+            f'<div class="card"><div class="card-head">{title}</div>'
+            f"{body or f'<div class=muted>{empty}</div>'}{extra}</div>"
+        )
+
+    rem_note = (
+        '<div class="hint">Demo: nothing is sent. Self-hosted, these arrive on Telegram.</div>'
+        if DEMO and rem_rows
+        else ""
+    )
+    return (
+        '<div class="world"><div class="section-label">Your week '
+        '<span class="live"><span class="dot"></span>live</span></div>'
+        + card("Calendar", cal, "Nothing coming up")
+        + card("Tasks", "".join(tasks_rows), "No tasks")
+        + card("Reminders", "".join(rem_rows), "None scheduled", rem_note)
+        + card("Notes · memory", "".join(note_rows), "No notes")
+        + "</div>"
+    )
+
+
+def notice(text: str, kind: str = "info") -> None:
+    st.html(f'<div class="notice notice-{kind}">{text}</div>')
+
+
+# ---------- Page ----------
+
+
+def hero() -> None:
+    st.html(
+        """
+<div class="hero">
+  <div class="eyebrow"><span class="dot"></span>An AI agent that uses tools to get things done</div>
+  <h1>Personal <span class="accent">Agent</span></h1>
+  <p class="lede">Ask in plain words. It plans the steps, works your calendar, tasks,
+  reminders and notes, and asks before it deletes anything.</p>
+  <div class="stats">
+    <div class="stat"><b>21</b><span>tools</span></div>
+    <div class="stat"><b>20 / 20</b><span>eval tasks passed</span></div>
+    <div class="stat"><b>Asks first</b><span>before deleting data</span></div>
+    <div class="stat"><b>Telegram</b><span>real reminders</span></div>
+  </div>
+</div>
+"""
+    )
+
+
+def footer() -> None:
+    st.html(
+        f"""
+<div class="footer">
+  <div class="stack">
+    <span>Claude Opus 5.5</span><span>hand-written agent loop</span>
+    <span>strict tool schemas</span><span>human approval</span><span>state-based evals</span>
+  </div>
+  <p>Demo data is made up and private to you; it resets when you leave.
+  · <a href="{REPO}" target="_blank" rel="noopener">Source code on GitHub</a></p>
+</div>
+"""
+    )
+
+
+def render_history(ss) -> None:
+    for i, turn in enumerate(ss.history):
+        if turn["role"] == "user":
+            st.html(f'<div class="msg-user"><div class="bubble">{esc(turn["text"])}</div></div>')
+            continue
+        with st.container(key=f"answer-{i}"):
+            st.html('<div class="agent-label"><span class="spark">✦</span>Agent</div>')
+            if turn["steps"]:
+                latest = i == len(ss.history) - 1  # show the newest run's steps expanded
+                st.html(timeline_html(turn["steps"], open_=latest, meta=turn.get("meta")))
+            if turn.get("text"):
+                st.markdown(turn["text"])
+
+
+def approval(ss, agent: Agent) -> None:
+    with st.container(key="approval"):
+        st.html(
+            '<div class="approval-head"><span class="warn">!</span><div><b>Your approval '
+            "is needed</b><span>The agent wants to delete or overwrite something. Untick "
+            "what it shouldn’t do.</span></div></div>"
+        )
+        decisions = {
+            call.id: st.checkbox(
+                f"`{call.name}` {_short(call.input, 160)}", value=True, key=f"ok-{call.id}"
+            )
+            for call in agent.pending
+        }
+        go_col, no_col, _ = st.columns([1.3, 1, 2])
+        go = go_col.button("Approve selected", type="primary", use_container_width=True)
+        stop = no_col.button("Decline all", use_container_width=True)
+    if go or stop:
+        turn = ss.history[-1]
+        live = st.empty()
+        _consume(agent.resolve(decisions if go else {}), turn, live)
+        st.rerun()
 
 
 def main() -> None:
@@ -208,77 +432,80 @@ def main() -> None:
         st.stop()
     ss = _state()
     agent: Agent = ss.agent
-    _sidebar(agent)
 
-    st.title("Personal Agent")
-    st.caption("An assistant that plans and carries out multi-step tasks with tools: "
-               "your to-do list, calendar, reminders, notes, files and the web. "
-               f"[Code on GitHub]({REPO})")
-    if DEMO:
-        st.info(
-            "This is a demo with made-up data (on the left) that only you see, and it resets "
-            "when you leave. Try one of the examples, or ask in your own words. Anything "
-            "that deletes data waits for your approval. Web search is off in the demo.",
-            icon="👋",
-        )
-
-    for turn in ss.history:
-        with st.chat_message(turn["role"]):
-            if turn.get("steps"):
-                with st.expander(f"{len(turn['steps'])} steps", expanded=False):
-                    st.markdown("\n\n".join(turn["steps"]))
-            if turn.get("text"):
-                st.markdown(turn["text"])
-            if turn.get("meta"):
-                st.caption(turn["meta"])
-
-    # Paused for approval: show what the agent wants to do and let the user decide.
-    if agent.pending:
-        with st.chat_message("assistant"):
-            st.warning("The agent wants to do something that deletes or overwrites data:")
-            decisions = {}
-            for call in agent.pending:
-                decisions[call.id] = st.checkbox(
-                    f"`{call.name}` {_short(call.input, 200)}", value=True, key=call.id
-                )
-            approve, decline = st.columns(2)
-            go = approve.button("Run selected", type="primary")
-            stop = decline.button("Decline all")
-        if go or stop:
-            turn = ss.history[-1]
-            with st.chat_message("assistant"):
-                _consume(agent.resolve(decisions if go else {}), turn)
+    hero()
+    chat_col, world_col = st.columns([1.55, 1], gap="large")
+    with world_col:
+        st.html(world_html(agent, ss.seen))
+        files = sorted(p for p in agent.registry.ctx.workspace.rglob("*") if p.is_file())
+        if files:
+            with st.container(key="files"):
+                st.html('<div class="card-head files-head">Files the agent wrote</div>')
+                for p in files:
+                    st.download_button(
+                        f"↓  {p.name}",
+                        p.read_bytes(),
+                        file_name=p.name,
+                        key=f"file-{p}",
+                        use_container_width=True,
+                    )
+        if ss.history and st.button(
+            "↺  Start over with fresh data", key="reset", use_container_width=True
+        ):
+            for key in ("agent", "history", "requests", "seen"):
+                st.session_state.pop(key, None)
             st.rerun()
+
+    with chat_col:
+        chat(ss, agent)
+    footer()
+
+
+def chat(ss, agent: Agent) -> None:
+    if not ss.history:
+        with st.container(key="examples"):
+            st.html('<div class="section-label">Try an example</div>')
+            rows = [EXAMPLES[:2], EXAMPLES[2:]]
+            for row in rows:
+                for col, (topic, ex) in zip(st.columns(2), row, strict=True):
+                    if col.button(
+                        f"**{topic}**\n\n{ex}", key=f"ex-{topic}", use_container_width=True
+                    ):
+                        ss.queued = ex
+                        st.rerun()
+        if DEMO:
+            notice(
+                "The sample week on the right is made up and only you see it. Watch it "
+                "change as the agent works."
+            )
+    else:
+        render_history(ss)
+    if agent.pending:
+        approval(ss, agent)
         return
 
-    if not ss.history:
-        cols = st.columns(len(EXAMPLES))
-        for col, example in zip(cols, EXAMPLES, strict=True):
-            if col.button(example, use_container_width=True):
-                ss.queued = example
-                st.rerun()
-
-    prompt = st.chat_input("Ask me to plan, schedule, remember or look something up…")
+    prompt = st.chat_input("Plan, schedule, remember, remind…")
     prompt = prompt or ss.pop("queued", None)
     if not prompt:
         return
     limit = _limit_message(ss)
     if limit:
-        st.info(limit)
+        notice(limit)
         return
     ss.requests += 1
     with _daily()["lock"]:
         _today_usage()["requests"] += 1
+    ss.seen = _snapshot(agent)
     ss.history.append({"role": "user", "text": prompt})
-    with st.chat_message("user"):
-        st.markdown(prompt)
-    turn = {"role": "assistant", "text": "", "steps": [], "meta": ""}
+    st.html(f'<div class="msg-user"><div class="bubble">{esc(prompt)}</div></div>')
+    turn = {"role": "assistant", "text": "", "steps": [], "meta": []}
     ss.history.append(turn)
-    with st.chat_message("assistant"):
-        try:
-            _consume(agent.ask(prompt), turn)
-        except Exception as exc:  # noqa: BLE001 - show API errors instead of crashing
-            turn["text"] = f"Something went wrong: {exc}"
+    live = st.empty()
+    live.html(timeline_html([], open_=True, working=True))
+    try:
+        _consume(agent.ask(prompt), turn, live)
+    except Exception as exc:  # noqa: BLE001 - show API errors instead of crashing
+        turn["text"] = f"Something went wrong: {exc}"
     st.rerun()
 
 
