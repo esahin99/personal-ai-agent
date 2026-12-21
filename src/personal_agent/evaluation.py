@@ -22,7 +22,7 @@ import yaml
 from .agent import Agent
 from .config import Settings
 from .storage import Store
-from .tools import build_registry
+from .tools import Registry, ToolOutcome, build_registry
 from .tools.base import ToolContext
 
 Terms = list[str | list[str]]  # every item must match; a nested list means "any of these"
@@ -41,6 +41,7 @@ class TaskResult:
     error: str = ""
     # What the agent left behind, so a failed check can be debugged from the report.
     state: dict[str, Any] = field(default_factory=dict)
+    level: str = "basic"
 
 
 @dataclass
@@ -56,6 +57,11 @@ class Report:
             "label": self.label,
             "tasks": len(self.results),
             "task_success": sum(r.passed for r in self.results) / n,
+            "by_level": {
+                level: (sum(r.passed for r in rs), len(rs))
+                for level in ("basic", "hard")
+                if (rs := [r for r in self.results if r.level == level])
+            },
             "check_pass_rate": sum(checks) / (len(checks) or 1),
             "avg_steps": sum(r.steps for r in self.results) / n,
             "avg_tool_calls": sum(r.tool_calls for r in self.results) / n,
@@ -76,8 +82,8 @@ def setup_world(ctx: ToolContext, setup: dict[str, Any]) -> None:
     store = ctx.store
     for t in setup.get("tasks", []):
         store.execute(
-            "INSERT INTO tasks (title, due, done) VALUES (?, ?, ?)",
-            (t["title"], t.get("due"), int(t.get("done", False))),
+            "INSERT INTO tasks (title, due, done, priority) VALUES (?, ?, ?, ?)",
+            (t["title"], t.get("due"), int(t.get("done", False)), t.get("priority", "normal")),
         )
     for e in setup.get("events", []):
         start = datetime.fromisoformat(e["start"])
@@ -128,6 +134,8 @@ def _task_ok(task: dict[str, Any], spec: dict[str, Any]) -> bool:
         lo, hi = spec["due_between"]
         if not task["due"] or not lo <= task["due"] <= hi:
             return False
+    if "priority" in spec and task["priority"] != spec["priority"]:
+        return False
     return not ("done" in spec and bool(task["done"]) != spec["done"])
 
 
@@ -141,12 +149,34 @@ def _event_ok(ctx: ToolContext, event: dict[str, Any], spec: dict[str, Any]) -> 
         return False
     if "duration_minutes" in spec and (end - start) != timedelta(minutes=spec["duration_minutes"]):
         return False
-    return True
+    if "location" in spec and not _matches(event["location"], _as_list(spec["location"])):
+        return False
+    if "within" in spec:  # starts and ends inside [from, to] on its own day
+        lo, hi = (_at(start, t) for t in spec["within"])
+        if start < lo or end > hi:
+            return False
+    if "overlaps" in spec:  # overlaps the window [from, to] on its own day
+        lo, hi = (_at(start, t) for t in spec["overlaps"])
+        if not (start < hi and end > lo):
+            return False
+    return not ("starts_before" in spec and start >= _at(start, spec["starts_before"]))
 
 
-def run_check(ctx: ToolContext, check: dict[str, Any], answer: str) -> bool:
+def _at(day: datetime, hhmm: str) -> datetime:
+    hour, minute = (int(x) for x in hhmm.split(":"))
+    return day.replace(hour=hour, minute=minute, second=0, microsecond=0)
+
+
+def run_check(
+    ctx: ToolContext, check: dict[str, Any], answer: str, setup_events: int = 0
+) -> bool:
+    """Check the world after a run. `setup_events` = how many events the task started with,
+    so `new_only` checks can look at just the events the agent created."""
     kind = check["type"]
     store = ctx.store
+    events = store.query("SELECT * FROM events ORDER BY id")
+    if check.get("new_only"):
+        events = events[setup_events:]
     if kind == "task":
         matches = [t for t in store.query("SELECT * FROM tasks") if _task_ok(t, check)]
         return len(matches) >= check.get("count", 1)
@@ -155,13 +185,28 @@ def run_check(ctx: ToolContext, check: dict[str, Any], answer: str) -> bool:
     if kind == "task_count":
         return len(store.query("SELECT id FROM tasks")) == check["equals"]
     if kind == "event":
-        return any(_event_ok(ctx, e, check) for e in store.query("SELECT * FROM events"))
+        return len([e for e in events if _event_ok(ctx, e, check)]) >= check.get("count", 1)
     if kind == "no_event":
-        return not any(_event_ok(ctx, e, check) for e in store.query("SELECT * FROM events"))
-    if kind == "note":
+        return not any(_event_ok(ctx, e, check) for e in events)
+    if kind == "event_count":
+        return len(events) == check["equals"]
+    if kind == "no_overlap":
+        spans = sorted((_local(ctx, e["start"]), _local(ctx, e["end"])) for e in events)
+        pairs = zip(spans, spans[1:], strict=False)  # sorted, so neighbours are enough
+        return all(a_end <= b_start for (_, a_end), (b_start, _) in pairs)
+    if kind == "distinct_dates":  # one event per title, each on a different day
+        dates = []
+        for title in check["titles"]:
+            found = [e for e in events if _matches(e["title"], _as_list(title))]
+            if not found:
+                return False
+            dates.append(_local(ctx, found[0]["start"]).date())
+        return len(set(dates)) == len(dates)
+    if kind in ("note", "no_note"):
         notes = store.query("SELECT * FROM notes")
-        return any(_matches(f"{n['title']} {n['body']} {n['tags']}", check["contains"])
-                   for n in notes)
+        hit = any(_matches(f"{n['title']} {n['body']} {n['tags']}", check["contains"])
+                  for n in notes)
+        return hit if kind == "note" else not hit
     if kind == "file":
         target = ctx.workspace / check["path"]
         if not target.is_file():
@@ -179,6 +224,22 @@ def _describe(check: dict[str, Any]) -> str:
 
 # ---- running ------------------------------------------------------------------------
 
+TRANSIENT_ERROR = "Service temporarily unavailable (HTTP 503). Nothing was saved."
+
+
+def inject_faults(registry: Registry, faults: dict[str, int]) -> None:
+    """Make the first N calls to a tool fail with a temporary error, to test recovery."""
+    remaining = dict(faults)
+    real_run = registry.run
+
+    def flaky_run(name: str, tool_input: dict[str, Any]) -> ToolOutcome:
+        if remaining.get(name, 0) > 0:
+            remaining[name] -= 1
+            return ToolOutcome(TRANSIENT_ERROR, is_error=True)
+        return real_run(name, tool_input)
+
+    registry.run = flaky_run  # type: ignore[method-assign]
+
 
 def run_task(client: Any, task: dict[str, Any], base: Settings) -> TaskResult:
     with tempfile.TemporaryDirectory() as tmp:
@@ -195,13 +256,22 @@ def run_task(client: Any, task: dict[str, Any], base: Settings) -> TaskResult:
         store = Store(settings.db_path)
         registry = build_registry(settings, store)
         setup_world(registry.ctx, task.get("setup", {}))
+        setup_events = len(task.get("setup", {}).get("events", []))
+        if task.get("faults"):
+            inject_faults(registry, task["faults"])
         agent = Agent(client, registry, settings)
         started = time.perf_counter()
         try:
             final = agent.run(task["prompt"])
         except Exception as exc:  # noqa: BLE001 - one failing task shouldn't stop the run
-            return TaskResult(task["id"], False, [], 0, 0, 0.0, 0.0, "", error=repr(exc))
-        checks = [(_describe(c), run_check(registry.ctx, c, final.text)) for c in task["checks"]]
+            return TaskResult(
+                task["id"], False, [], 0, 0, 0.0, 0.0, "", error=repr(exc),
+                level=task.get("level", "basic"),
+            )
+        checks = [
+            (_describe(c), run_check(registry.ctx, c, final.text, setup_events))
+            for c in task["checks"]
+        ]
         if "max_steps" in task:
             checks.append((f"steps <= {task['max_steps']}", final.steps <= task["max_steps"]))
         state = {
@@ -210,7 +280,7 @@ def run_task(client: Any, task: dict[str, Any], base: Settings) -> TaskResult:
                 for t in store.query("SELECT * FROM tasks")
             ],
             "events": [
-                {k: e[k] for k in ("title", "start", "end")}
+                {k: e[k] for k in ("title", "start", "end", "location")}
                 for e in store.query("SELECT * FROM events")
             ],
         }
@@ -225,6 +295,7 @@ def run_task(client: Any, task: dict[str, Any], base: Settings) -> TaskResult:
             seconds=round(time.perf_counter() - started, 2),
             answer=final.text,
             state=state,
+            level=task.get("level", "basic"),
         )
 
 
@@ -245,7 +316,8 @@ def run_eval(
                 for t in result.state["tasks"]:
                     print(f"         task: {t['title']!r} due={t['due']} done={bool(t['done'])}")
                 for e in result.state["events"]:
-                    print(f"         event: {e['title']!r} {e['start']} to {e['end']}")
+                    where = f" @ {e['location']}" if e["location"] else ""
+                    print(f"         event: {e['title']!r} {e['start']} to {e['end']}{where}")
             if result.error:
                 print(f"         error: {result.error}")
     return report
@@ -266,14 +338,18 @@ START, END = "<!-- eval-results:start -->", "<!-- eval-results:end -->"
 
 def results_table(reports: list[Report]) -> str:
     rows = [
-        "| Setting | Task success | Checks passed | Avg steps | Avg tool calls "
+        "| Setting | Basic tasks | Hard tasks | All checks | Avg steps | Avg tool calls "
         "| Avg cost | Avg time |",
-        "|---|---|---|---|---|---|---|",
+        "|---|---|---|---|---|---|---|---|",
     ]
     for r in reports:
         s = r.summary
+        levels = [
+            f"{s['by_level'][lv][0]}/{s['by_level'][lv][1]}" if lv in s["by_level"] else "–"
+            for lv in ("basic", "hard")
+        ]
         rows.append(
-            f"| {s['label']} | {s['task_success']:.0%} | {s['check_pass_rate']:.0%} "
+            f"| {s['label']} | {levels[0]} | {levels[1]} | {s['check_pass_rate']:.0%} "
             f"| {s['avg_steps']:.1f} | {s['avg_tool_calls']:.1f} "
             f"| ${s['avg_cost_usd']:.3f} | {s['avg_seconds']:.0f}s |"
         )

@@ -24,21 +24,22 @@ calendar then.
 
 - **Plans and acts.** One request can take many steps: look things up, create tasks,
   move events, write a file, then report back.
-- **17 tools** over a local SQLite database and a workspace folder, plus web search and
+- **18 tools** over a local SQLite database and a workspace folder, plus web search and
   web fetch run by the API.
 - **Asks before risky actions.** Deleting something or overwriting a file pauses the
   agent until you approve. The web app shows the pending call with Approve / Decline.
 - **Shows its work.** Every tool call and result is visible in the CLI and the web app,
   with steps, time and cost for each request. `--trace` writes a JSONL trace per step.
-- **Evaluated.** 12 multi-step tasks are checked by the state the agent leaves behind
-  (was the right task created with the right due date?), not by matching tool calls.
+- **Evaluated.** 20 multi-step tasks (12 basic, 8 hard) are checked by the state the
+  agent leaves behind (was the right task created with the right due date?), not by
+  matching tool calls. The hard ones include tool failures injected on purpose.
 
 | Area | Tools |
 |---|---|
 | Time | `get_current_datetime` |
 | To-dos | `add_task`, `list_tasks`, `update_task`, `complete_task`, `delete_task` |
 | Calendar | `add_event`, `list_events`, `update_event`, `delete_event`, `export_calendar` (.ics) |
-| Notes (long-term memory) | `save_note`, `search_notes`, `delete_note` |
+| Notes (long-term memory) | `save_note`, `search_notes`, `update_note`, `delete_note` |
 | Files | `list_files`, `read_file`, `write_file` (confined to the workspace folder) |
 | Web | `web_search`, `web_fetch` (server-side, run by the Claude API) |
 | German bureaucracy | `ask_german_bureaucracy`, when [german-bureaucracy-rag](https://github.com/esahin99/german-bureaucracy-rag) is installed |
@@ -84,11 +85,28 @@ Details that matter in practice:
 
 ## Evaluation
 
-[`eval/tasks.yaml`](eval/tasks.yaml) has 12 tasks such as: turn an email's to-dos into
-dated tasks, move a meeting, notice a calendar clash, recall a case number from notes,
-write a week plan and export the calendar, and **ask instead of guessing** when "delete
-the call task" matches two tasks. Each task starts from a fresh world and checks the
-result:
+[`eval/tasks.yaml`](eval/tasks.yaml) has 20 tasks. Each one starts from a fresh world
+(tasks, events, notes, files) with "now" pinned to Monday 4 January 2027, and checks the
+result.
+
+**Basic (12):** turn an email's to-dos into dated tasks, move a meeting, notice a calendar
+clash, recall a case number from notes, write a week plan and export the calendar, and
+ask instead of guessing when "delete the call task" matches two tasks.
+
+**Hard (8):**
+
+| Task | What makes it hard |
+|---|---|
+| `plan-week-with-rules` | 4 events on different days that respect rules saved in notes (no meetings before 10am, German course on Wednesday evening) and an existing interview |
+| `rule-in-notes` | "Book dinner on the 10th": the 10th is a Sunday and a saved note says never on Sundays |
+| `dentist-moved` | Update a note and *every* dentist appointment, including one outside the default 14-day calendar view, without touching a café on the same street |
+| `overdue-cleanup` | Bulk edits with an exception: tax tasks get different handling, and "Grundsteuer" is a tax too |
+| `find-free-slot` | A packed Thursday with exactly one 90-minute gap |
+| `flaky-calendar` | The first two calendar writes fail with a temporary error: retry without losing or duplicating events |
+| `expenses-vs-budget` | Read a CSV, total it by category, compare with a budget from notes, write a report and add tasks only for the categories over budget |
+| `web-burgeramt` | Find the official booking site on the web, save it, and link it in a task |
+
+A task looks like this:
 
 ```yaml
 - id: reschedule

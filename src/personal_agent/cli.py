@@ -145,6 +145,8 @@ def cmd_eval(args: argparse.Namespace) -> None:
 
     root = Path(args.tasks).resolve().parent.parent
     tasks = load_tasks(Path(args.tasks), args.only.split(",") if args.only else None)
+    if args.level:
+        tasks = [t for t in tasks if t.get("level", "basic") == args.level]
     client = _client()
     reports = []
     for effort in args.efforts.split(","):
@@ -183,6 +185,7 @@ def main(argv: list[str] | None = None) -> None:
     ev = sub.add_parser("eval", help="run the eval suite (uses the API, costs money)")
     ev.add_argument("--tasks", default="eval/tasks.yaml")
     ev.add_argument("--only", help="comma-separated task ids")
+    ev.add_argument("--level", choices=["basic", "hard"], help="run only these tasks")
     ev.add_argument("--efforts", default="medium", help="e.g. low,medium,high")
     ev.add_argument("--update-readme", action="store_true")
     ev.set_defaults(func=cmd_eval)

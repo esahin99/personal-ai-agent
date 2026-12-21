@@ -6,7 +6,9 @@ from personal_agent.config import Settings
 from personal_agent.evaluation import (
     END,
     START,
+    TRANSIENT_ERROR,
     Report,
+    inject_faults,
     load_tasks,
     run_check,
     run_task,
@@ -71,3 +73,49 @@ def test_readme_table_is_replaced_between_markers(tmp_path):
 def test_report_file_name_is_safe(tmp_path):
     path = save_report(Report("claude-opus-5-5 / low"), tmp_path)
     assert path.exists() and "/" not in path.name and " " not in path.name
+
+
+def test_hard_tasks_are_tagged():
+    tasks = load_tasks(TASKS)
+    assert sum(t.get("level") == "hard" for t in tasks) >= 8
+
+
+def test_fault_injection_fails_first_calls_only(registry):
+    inject_faults(registry, {"add_task": 2})
+    outcomes = [registry.run("add_task", {"title": "x"}) for _ in range(3)]
+    assert [o.is_error for o in outcomes] == [True, True, False]
+    assert outcomes[0].content == TRANSIENT_ERROR
+    assert len(registry.ctx.store.query("SELECT * FROM tasks")) == 1
+
+
+def test_calendar_checks(registry):
+    setup_world(registry.ctx, {"events": [
+        {"title": "Standup", "start": "2027-01-07T09:00", "duration_minutes": 60},
+    ]})
+    registry.run("add_event", {"title": "Deep work", "start": "2027-01-07T12:30",
+                               "duration_minutes": 90})
+    ctx = registry.ctx
+
+    def check(spec):
+        return run_check(ctx, spec, "", setup_events=1)
+
+    assert check({"type": "event", "title": ["deep"], "within": ["12:30", "14:15"]})
+    assert not check({"type": "event", "title": ["deep"], "within": ["13:00", "14:15"]})
+    assert check({"type": "no_event", "new_only": True, "starts_before": "10:00"})
+    assert not check({"type": "no_event", "starts_before": "10:00"})  # the standup
+    assert check({"type": "event", "overlaps": ["13:00", "13:30"]})
+    assert check({"type": "no_overlap"})
+    assert check({"type": "event_count", "equals": 1, "new_only": True})
+    registry.run("add_event", {"title": "Clash", "start": "2027-01-07T13:00"})
+    assert not check({"type": "no_overlap"})
+    assert not check({"type": "distinct_dates", "titles": [["deep"], ["clash"]]})
+
+
+def test_note_and_priority_checks(registry):
+    registry.run("save_note", {"title": "Dentist", "body": "Kastanienallee 12"})
+    registry.run("update_note", {"note_id": 1, "body": "Torstraße 5"})
+    registry.run("add_task", {"title": "Tax", "priority": "high"})
+    ctx = registry.ctx
+    assert run_check(ctx, {"type": "note", "contains": [["torstraße", "torstrasse"]]}, "")
+    assert run_check(ctx, {"type": "no_note", "contains": ["kastanienallee"]}, "")
+    assert run_check(ctx, {"type": "task", "title": ["tax"], "priority": "high"}, "")

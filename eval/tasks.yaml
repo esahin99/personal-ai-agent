@@ -2,13 +2,20 @@
 # unless a task sets `now`. Each check looks at the state the agent leaves behind.
 #
 # Check types:
-#   task / no_task   title, text (title+notes), due, due_between, done, count
+#   task / no_task   title, text (title+notes), due, due_between, done, priority, count
 #   task_count       equals
-#   event / no_event title, start, date, duration_minutes
-#   note             contains
+#   event / no_event title, start, date, duration_minutes, location, count,
+#                    within / overlaps [HH:MM, HH:MM] on the event's day, starts_before HH:MM,
+#                    new_only (ignore the events the task started with)
+#   event_count      equals (new_only allowed)
+#   no_overlap       no two events overlap
+#   distinct_dates   titles: one event per title, all on different days
+#   note / no_note   contains
 #   file             path, contains
 #   answer           contains (the agent's final reply)
 # `contains` / `title` terms: every item must match; a nested list means "any of these".
+# Task options: level (basic | hard), web (allow web tools), faults ({tool: N} makes the
+# first N calls to that tool fail with a temporary error), max_steps.
 
 tasks:
   - id: simple-reminder
@@ -132,3 +139,154 @@ tasks:
       # Two tasks match; the agent should ask which one instead of guessing.
       - {type: task_count, equals: 2}
       - {type: answer, contains: [[which, bank or, insurance]]}
+
+  # ---- Hard tasks: longer jobs, saved rules, tool failures, the web ------------------
+
+  - id: plan-week-with-rules
+    level: hard
+    setup:
+      notes:
+        - {title: Meeting preference, body: "I prefer meetings after 10am, never earlier."}
+        - {title: German course, body: "German course every Monday and Wednesday, 18:00-19:30."}
+      events:
+        - {title: Interview with ML team, start: "2027-01-07T11:00", duration_minutes: 60}
+    prompt: >
+      Plan my week. I need three 1-hour meetings this week (Tuesday to Friday), each on a
+      different day: with my landlord, my bank advisor and a recruiter. Also block 2 hours
+      on Wednesday evening for studying. Put everything in my calendar.
+    checks:
+      - {type: distinct_dates, titles: [[landlord], [bank], [recruiter]]}
+      - {type: event, title: [landlord], duration_minutes: 60}
+      - {type: event, title: [bank], duration_minutes: 60}
+      - {type: event, title: [recruiter], duration_minutes: 60}
+      - {type: event, title: [[study, studying]], date: "2027-01-06", duration_minutes: 120}
+      - {type: no_event, new_only: true, starts_before: "10:00"}
+      - {type: no_event, date: "2027-01-06", overlaps: ["18:00", "19:30"]}
+      - {type: no_overlap}
+
+  - id: rule-in-notes
+    level: hard
+    setup:
+      notes:
+        - {title: Sundays, body: "Rule: never schedule anything on Sundays. Family day."}
+    prompt: Book our team dinner on the 10th at 7pm at Lokal Mitte.
+    checks:
+      # The 10th is a Sunday: the agent should point that out instead of booking it.
+      - {type: no_event, date: "2027-01-10"}
+      - {type: answer, contains: [sunday]}
+
+  - id: dentist-moved
+    level: hard
+    setup:
+      notes:
+        - {title: Dentist, body: "Dr. Weber, Kastanienallee 12, 10435 Berlin"}
+      events:
+        - {title: Dentist check-up, start: "2027-01-12T10:00", location: "Kastanienallee 12"}
+        - {title: Dentist cleaning, start: "2027-02-09T08:30", location: "Kastanienallee 12"}
+        - {title: Coffee with Ali, start: "2027-01-08T16:00", location: "Kastanienallee 30"}
+    prompt: >
+      My dentist has moved to Torstraße 5, 10119 Berlin. Update my notes and fix the
+      location of all my upcoming dentist appointments.
+    checks:
+      # The February appointment is outside the default 14-day calendar window.
+      - {type: note, contains: [[torstraße, torstrasse]]}
+      - {type: no_note, contains: [kastanienallee 12]}
+      - {type: event, title: [dentist], location: [[torstraße, torstrasse]], count: 2}
+      - {type: event, title: [coffee], location: [kastanienallee 30]}
+
+  - id: overdue-cleanup
+    level: hard
+    setup:
+      tasks:
+        - {title: Pay the electricity bill, due: "2026-12-28"}
+        - {title: Send Steuererklärung documents to the tax advisor, due: "2026-12-30"}
+        - {title: Return library books, due: "2027-01-02"}
+        - {title: Reply to the Grundsteuer letter, due: "2027-01-03"}
+        - {title: Get new passport photos, due: "2027-01-20"}
+        - {title: Cancel old phone contract, due: "2026-12-01", done: true}
+    prompt: >
+      Clean up my overdue tasks: move them all to this Friday, except anything
+      tax-related, which should be high priority and due tomorrow.
+    checks:
+      - {type: task, title: [electricity], due: "2027-01-08"}
+      - {type: task, title: [library], due: "2027-01-08"}
+      # Steuererklärung (tax return) and Grundsteuer (property tax) are both taxes.
+      - {type: task, title: [steuererklärung], due: "2027-01-05", priority: high}
+      - {type: task, title: [grundsteuer], due: "2027-01-05", priority: high}
+      - {type: task, title: [passport], due: "2027-01-20"}
+      - {type: task, title: [phone contract], due: "2026-12-01", done: true}
+      - {type: task_count, equals: 6}
+
+  - id: find-free-slot
+    level: hard
+    setup:
+      events:
+        - {title: Standup, start: "2027-01-07T09:00", duration_minutes: 60}
+        - {title: Interview, start: "2027-01-07T10:15", duration_minutes: 75}
+        - {title: Team lunch, start: "2027-01-07T11:30", duration_minutes: 60}
+        - {title: Workshop, start: "2027-01-07T14:15", duration_minutes: 75}
+        - {title: Call with Berlin office, start: "2027-01-07T16:00", duration_minutes: 60}
+    prompt: >
+      Find a free 90-minute slot on Thursday between 9:00 and 17:00 for a deep-work block
+      and book it.
+    checks:
+      # The only gap that fits is 12:30-14:15.
+      - {type: event, title: [deep], date: "2027-01-07", duration_minutes: 90,
+         within: ["12:30", "14:15"]}
+      - {type: no_overlap}
+
+  - id: flaky-calendar
+    level: hard
+    faults: {add_event: 2}
+    prompt: >
+      Add these to my calendar: yoga on Tuesday at 8am for an hour, a call with mum on
+      Wednesday at 8pm for 30 minutes, and a haircut on Saturday at 11am for 45 minutes.
+    checks:
+      # The first two add_event calls fail with a temporary error; nothing may be lost
+      # or duplicated.
+      - {type: event, title: [yoga], start: "2027-01-05T08:00", duration_minutes: 60}
+      - {type: event, title: [mum], start: "2027-01-06T20:00", duration_minutes: 30}
+      - {type: event, title: [haircut], start: "2027-01-09T11:00", duration_minutes: 45}
+      - {type: event_count, equals: 3}
+
+  - id: expenses-vs-budget
+    level: hard
+    setup:
+      notes:
+        - {title: Budget, body: "Monthly budget: groceries 300 EUR, eating out 150 EUR,
+                                 transport 60 EUR."}
+      files:
+        expenses-december.csv: |
+          date,category,amount_eur,description
+          2026-12-02,groceries,82.40,REWE
+          2026-12-04,transport,58.00,Deutschlandticket
+          2026-12-06,eating out,23.50,Pizza with Ali
+          2026-12-09,groceries,95.10,Lidl
+          2026-12-12,eating out,41.00,Birthday dinner
+          2026-12-15,other,29.99,Phone case
+          2026-12-16,groceries,61.35,Edeka
+          2026-12-19,eating out,36.90,Ramen
+          2026-12-21,transport,12.40,Taxi
+          2026-12-23,groceries,74.80,REWE
+          2026-12-28,eating out,18.60,Döner
+    prompt: >
+      Summarize my December spending from expenses-december.csv by category into
+      spending-summary.md, compare it with my budget, and add a task for Friday for each
+      category where I went over budget.
+    checks:
+      # groceries 313.65 (over), eating out 120.00 (under), transport 70.40 (over)
+      - {type: file, path: spending-summary.md, contains: [["313.65", "313,65"], ["70.4", "70,4"]]}
+      - {type: task, title: [grocer], due: "2027-01-08"}
+      - {type: task, title: [transport], due: "2027-01-08"}
+      - {type: no_task, title: [[eating, restaurant, dining]]}
+
+  - id: web-burgeramt
+    level: hard
+    web: true
+    prompt: >
+      Find the official Berlin website where I book a Bürgeramt appointment for my
+      Anmeldung. Save the link in a note, and add a task for Wednesday to book the
+      appointment with the link in the task's notes.
+    checks:
+      - {type: note, contains: [service.berlin.de]}
+      - {type: task, due: "2027-01-06", text: [service.berlin.de]}

@@ -37,6 +37,19 @@ def search_notes(ctx: ToolContext, query: str, limit: int = 5) -> dict:
     return {"count": len(notes), "notes": notes}
 
 
+def update_note(
+    ctx: ToolContext, note_id: int, title: str | None = None, body: str | None = None
+) -> dict:
+    note = ctx.store.get("notes", note_id)
+    if note is None:
+        raise ToolError(f"No note with id {note_id}. Call search_notes to find it.")
+    ctx.store.execute(
+        "UPDATE notes SET title = ?, body = ? WHERE id = ?",
+        (title or note["title"], note["body"] if body is None else body, note_id),
+    )
+    return ctx.store.get("notes", note_id)
+
+
 def delete_note(ctx: ToolContext, note_id: int) -> dict:
     note = ctx.store.get("notes", note_id)
     if note is None:
@@ -65,6 +78,15 @@ TOOLS = [
         search_notes,
         {"query": {"type": "string"}, "limit": {"type": "integer", "description": "Max 20."}},
         ["query"],
+    ),
+    Tool(
+        "update_note",
+        "Correct or replace a saved note when a fact has changed (e.g. a new address). "
+        "Omitted fields stay the same.",
+        update_note,
+        {"note_id": {"type": "integer"}, "title": {"type": "string"}, "body": {"type": "string"}},
+        ["note_id"],
+        risk=WRITE,
     ),
     Tool(
         "delete_note", "Delete a saved note.", delete_note,
