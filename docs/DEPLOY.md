@@ -38,6 +38,8 @@ A demo request costs about $0.01-0.03.
    Do **not** add the Telegram settings here.
 4. Click **Deploy**, then put the app's URL in the README.
 
+Live: https://esahin99-personal-ai-agent-appstreamlit-app-juhhyg.streamlit.app/
+
 The daily limits are counted inside the running app and reset if it restarts, so the
 spend limit from step 1 is the real safety net. Apps sleep after a few days without
 visitors and wake up on the next visit.

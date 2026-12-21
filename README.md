@@ -3,11 +3,12 @@
 [![CI](https://github.com/esahin99/personal-ai-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/esahin99/personal-ai-agent/actions/workflows/ci.yml)
 ![Python](https://img.shields.io/badge/python-3.10%2B-blue)
 ![License: MIT](https://img.shields.io/badge/license-MIT-green)
+[![Live demo](https://static.streamlit.io/badges/streamlit_badge_black_white.svg)](https://esahin99-personal-ai-agent-appstreamlit-app-juhhyg.streamlit.app/)
 
 A personal assistant that plans and carries out **multi-step tasks** with tools: your
 to-do list, calendar, notes, a folder of files, and the web.
 
-**Live demo:** _coming soon_ (sample data, nothing to install) · [deploy your own](docs/DEPLOY.md)
+**[Try the live demo →](https://esahin99-personal-ai-agent-appstreamlit-app-juhhyg.streamlit.app/)** (sample data, nothing to install, 5 requests per visitor)
 
 ## Examples
 
