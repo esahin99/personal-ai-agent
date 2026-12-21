@@ -104,7 +104,13 @@ result:
 Results by reasoning effort (`agent eval --efforts low,medium,high --update-readme`):
 
 <!-- eval-results:start -->
-_Not run yet._
+| Setting | Task success | Checks passed | Avg steps | Avg tool calls | Avg cost | Avg time |
+|---|---|---|---|---|---|---|
+| claude-opus-5-5 / low | 100% | 100% | 2.8 | 2.8 | $0.014 | 6s |
+| claude-opus-5-5 / medium | 100% | 100% | 2.9 | 3.0 | $0.016 | 7s |
+| claude-opus-5-5 / high | 100% | 100% | 3.0 | 3.2 | $0.018 | 7s |
+
+_12 tasks, run on 2026-12-21._
 <!-- eval-results:end -->
 
 ## Quick start
